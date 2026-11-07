@@ -13,22 +13,41 @@ dependencies = [
     "nvidia-cuda-nvcc-cu12==12.8.93",
     "opencv-python>=4.10",
     "packaging>=26.3",
+    "pillow>=13.0.0",
     "pycolmap-cuda12>=4.2.1",
+    "scipy>=1.18.1",
     "torch>=2.10.0",
     "torchvision>=0.25.0",
 ]
 
+[dependency-groups]
+dev = [
+    "mypy>=2.4.1",
+    "ruff>=0.17.4",
+]
+
 [project.scripts]
-gaussian = "gaussian:main"
-optimization = "optimization:main"
-rendering = "rendering:main"
+extract-colmaps = "colmap:main"
+train-gaussians = "gaussian:train_gaussians"
+render-gaussians = "gaussian:render_gaussians"
 
 [build-system]
 requires = ["uv_build>=0.12.23,<0.13.0"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-module-name = ["gaussian", "optimization", "rendering"]
+module-name = ["colmap", "gaussian"]
 
 [tool.ruff]
 line-length = 120
+
+[tool.mypy]
+mypy_path = "src"
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+module = ["gsplat.*", "scipy.spatial.*"]
+ignore_missing_imports = true

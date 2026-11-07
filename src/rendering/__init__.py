@@ -1,4 +1,0 @@
-
-
-def main() -> None:
-    pass
