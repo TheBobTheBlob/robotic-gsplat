@@ -55,6 +55,7 @@ class Trainer:
             reset_every=3000,
             absgrad=False,
             verbose=True,
+            refine_stop_iter=100_000,
         )
 
         self.strategy.check_sanity(self.params, self.optimizers)

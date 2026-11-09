@@ -1,17 +1,15 @@
 import pathlib
 from typing import Self
 
+import gsplat
 import numpy as np
 import pycolmap
 import torch
 from scipy.spatial import KDTree
 from torch import nn
-import gsplat
-
-
-
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
 # Constant of the degree-0 spherical harmonic, used to convert RGB colors to the .ply color format
 SH_C0 = 0.28209479177387814
 
@@ -48,15 +46,12 @@ class Gaussian(nn.Module):
             }
         )
     def save_ply(self, file_path: pathlib.Path) -> None:
-        """Export to the standard 3DGS .ply format, readable by gsplat's viewer, SuperSplat and LightGaussian."""
         file_path.parent.mkdir(parents=True, exist_ok=True)
         params = {name: parameter.detach().cpu() for name, parameter in self.params.items()}
 
-        # Colors are stored as plain RGB; .ply stores them as degree-0 spherical harmonics with no higher orders
         sh0 = ((params["colors"] - 0.5) / SH_C0).unsqueeze(1)
         sh_rest = torch.zeros(len(self), 0, 3)
 
-        # Scales are log-scales and opacities are logits, which is what .ply expects
         gsplat.export_splats(
             means=params["means"],
             scales=params["scales"],
