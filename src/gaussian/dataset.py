@@ -31,6 +31,28 @@ def load_image(image_path: pathlib.Path) -> torch.Tensor:
     return torch.from_numpy(array)
 
 
+def downscale(view: View, factor: int) -> View:
+    if factor < 1:
+        raise ValueError(f"Downscale factor must be >= 1, got {factor}")
+    elif factor == 1:
+        return view
+
+    width, height = view.width // factor, view.height // factor
+    scale = torch.tensor([width / view.width, height / view.height, 1.0], device=view.intrinsics.device)
+    image = torch.nn.functional.interpolate(
+        view.image.permute(2, 0, 1)[None].float(), size=(height, width), mode="area"
+    )
+
+    return View(
+        name=view.name,
+        viewmat=view.viewmat,
+        intrinsics=view.intrinsics * scale[:, None],
+        width=width,
+        height=height,
+        image=image[0].permute(1, 2, 0).round().to(torch.uint8),
+    )
+
+
 def _viewmat(image: pycolmap.Image) -> torch.Tensor:
     viewmat = np.eye(4, dtype=np.float32)
     viewmat[:3, :] = image.cam_from_world().matrix()

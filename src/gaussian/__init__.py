@@ -9,9 +9,9 @@ import torch
 
 import colmap
 
-from . import dataset, gaussian, renderer, trainer
+from . import dataset, gaussian, localization, renderer, trainer
 
-__all__ = ["dataset", "gaussian", "renderer", "trainer"]
+__all__ = ["dataset", "gaussian", "localization", "renderer", "trainer"]
 
 
 def train_gaussians() -> None:
@@ -89,3 +89,52 @@ def render_gaussians() -> None:
         for view in views:
             renders, _, _ = renderer.render_view(gaussians, view)
             renderer.tensor_to_image(renders[0]).save(output_folder / f"{pathlib.Path(view.name).stem}.png")
+
+
+def localize_gaussians() -> None:
+    parser = argparse.ArgumentParser(description="Estimate the pose of each photo in a split against a trained run.")
+    parser.add_argument("run_folder", type=pathlib.Path, help="run folder written by train-gaussians")
+    parser.add_argument(
+        "--split", choices=["train", "test", "all"], default="test", help="views to localize (default: test)"
+    )
+    parser.add_argument("--limit", type=int, default=None, help="localize at most this many views")
+    parser.add_argument(
+        "--output", type=pathlib.Path, default=None, help="results file (default: RUN_FOLDER/localization_SPLIT.json)"
+    )
+    args = parser.parse_args()
+
+    config = json.loads((args.run_folder / "config.json").read_text())
+    data_folder = pathlib.Path(config["data_folder"])
+    output_file = args.output or args.run_folder / f"localization_{args.split}.json"
+
+    gaussians = gaussian.Gaussian.load(args.run_folder / "gaussians.pt").to(gaussian.DEVICE)
+    reconstruction = colmap.load(colmap.find(data_folder))
+    train_views, test_views = dataset.load_split(reconstruction, data_folder, config["test_every"], gaussian.DEVICE)
+
+    views = {"train": train_views, "test": test_views, "all": train_views + test_views}[args.split][: args.limit]
+    if not views:
+        raise ValueError(f"No {args.split} views to localize")
+
+    scale = trainer.compute_scene_scale(train_views)
+    steps = torch.tensor([1e-3 * scale, 1e-3 * scale, 1e-3], device=gaussian.DEVICE)
+    start = torch.zeros(3, device=gaussian.DEVICE)
+
+    # untimed warm-up: one-time CUDA setup
+    localization.estimate_pose(gaussians, views[0], start, steps)
+
+    results = []
+    for view in views:
+        estimate = localization.estimate_pose(gaussians, view, start, steps)
+        results.append(
+            {
+                "view": view.name,
+                "offset": estimate.offset.tolist(),
+                "viewmat": localization.offset_viewmat(view.viewmat, estimate.offset).tolist(),
+                "covariance": estimate.covariance.tolist(),
+                "iterations": estimate.iterations,
+                "seconds": estimate.seconds,
+                "converged": estimate.converged,
+            }
+        )
+
+    output_file.write_text(json.dumps(results))

@@ -30,6 +30,7 @@ dev = [
 extract-colmaps = "colmap:main"
 train-gaussians = "gaussian:train_gaussians"
 render-gaussians = "gaussian:render_gaussians"
+localize-gaussians = "gaussian:localize_gaussians"
 
 [build-system]
 requires = ["uv_build>=0.12.23,<0.13.0"]

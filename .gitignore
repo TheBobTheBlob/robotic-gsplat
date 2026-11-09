@@ -5,11 +5,14 @@ build/
 dist/
 wheels/
 *.egg-info
-mypy_cache/
-ruff_cache/
+mypy_cache
+ruff_cache
 
 # Virtual environments
 .venv
+
+# Editors
+.vscode
 
 # Data
 datasets/
