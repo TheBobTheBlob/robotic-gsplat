@@ -56,6 +56,7 @@ def train_gaussians() -> None:
     }
 
     gaussians.save(args.output_folder / "gaussians.pt")
+    gaussians.save_ply(args.output_folder / "gaussians.ply")
     (args.output_folder / "history.json").write_text(json.dumps([dataclasses.asdict(item) for item in history]))
     (args.output_folder / "metrics.json").write_text(json.dumps(metrics))
 
@@ -138,3 +139,16 @@ def localize_gaussians() -> None:
         )
 
     output_file.write_text(json.dumps(results))
+
+def export_gaussians() -> None:
+    parser = argparse.ArgumentParser(description="Export a trained run's map to a standard 3DGS .ply file.")
+    parser.add_argument("run_folder", type=pathlib.Path, help="run folder written by train-gaussians")
+    parser.add_argument(
+        "--output", type=pathlib.Path, default=None, help="ply file to write (default: RUN_FOLDER/gaussians.ply)"
+    )
+    args = parser.parse_args()
+
+    output_file = args.output or args.run_folder / "gaussians.ply"
+    gaussians = gaussian.Gaussian.load(args.run_folder / "gaussians.pt")
+    gaussians.save_ply(output_file)
+    print(f"Exported {len(gaussians):,} Gaussians to {output_file}")
