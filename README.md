@@ -33,25 +33,26 @@ All commands are run with `uv run <command>`. Add `--help` to any command for th
 
 ### `extract-colmaps IMAGE_FOLDER OUTPUT_FOLDER`
 
-Builds an undistorted COLMAP reconstruction from a folder of photos. `OUTPUT_FOLDER` can be passed straight to
-`train-gaussians`; COLMAP's working files are kept in `OUTPUT_FOLDER/colmap/`.
+Builds an undistorted COLMAP reconstruction from a folder of photos. `OUTPUT_FOLDER` can be passed straight to `train-gaussians`; COLMAP's working files are kept in `OUTPUT_FOLDER/colmap/`.
 
 ### `train-gaussians DATA_FOLDER RUN_FOLDER`
 
-Trains a photometric 3DGS map (5000 steps by default). `DATA_FOLDER` must contain `images/` and either `sparse/0/` or
-`sparse/`. Every 8th photo is held out for testing (`--test-every`). Results are written to `RUN_FOLDER`:
-`gaussians.pt` (the map), `metrics.json` (train and test PSNR), `history.json` (per-step values) and `config.json`.
+Trains a photometric 3DGS map (5000 steps by default). `DATA_FOLDER` must contain `images/` and either `sparse/0/` or `sparse/`. Every 8th photo is held out for testing (`--test-every`). Results are written to `RUN_FOLDER`: `gaussians.pt` (the map), `metrics.json` (train and test PSNR), `history.json` (per-step values) and `config.json`.
 
 ### `render-gaussians RUN_FOLDER`
 
-Renders a trained run from its photos' viewpoints into `RUN_FOLDER/renders/SPLIT/`. It rebuilds the train/test split
-from the run's `config.json`, so `--split test` (the default) always means photos the map never trained on.
+Renders a trained run from its photos' viewpoints into `RUN_FOLDER/renders/SPLIT/`. It rebuilds the train/test split from the run's `config.json`, so `--split test` (the default) always means photos the map never trained on.
+
+### `localize-gaussians RUN_FOLDER`
+
+Estimates the camera pose for each photo in a trained run. It localizes the test split by default and writes results to `RUN_FOLDER/localization_test.json`. Use `--split train` or `--split all` to select another split, `--limit` to cap the number of photos, or `--output` to choose a different results file.
 
 ## Typical workflow
 
 ```console
 uv run train-gaussians datasets/db/playroom runs/playroom
 uv run render-gaussians runs/playroom
+uv run localize-gaussians runs/playroom
 ```
 
 For your own photos, reconstruct them first and train on the output folder:
