@@ -6,7 +6,7 @@ import torch
 from gsplat import DefaultStrategy
 from torch.nn import functional
 
-from gaussian import dataset, gaussian, renderer
+from gaussian import dataset, gaussian, losses, renderer
 
 
 @dataclass
@@ -33,10 +33,13 @@ def psnr(prediction: torch.Tensor, target: torch.Tensor) -> float:
 
 
 class Trainer:
-    def __init__(self, gaussians: gaussian.Gaussian, views: list[dataset.View]) -> None:
+    def __init__(
+        self, gaussians: gaussian.Gaussian, views: list[dataset.View], loss_terms: list[losses.LossTerm] | None = None
+    ) -> None:
         self.gaussians = gaussians
         self.params = gaussians.params
         self.scene_scale = compute_scene_scale(views)
+        self.loss_terms = loss_terms or []
 
         lrs = {"means": 1.6e-4 * self.scene_scale, "scales": 5e-3, "quats": 1e-3, "opacities": 5e-2, "colors": 2.5e-3}
         self.optimizers: dict[str, torch.optim.Optimizer] = {
@@ -72,6 +75,9 @@ class Trainer:
         target = view.target()
 
         loss = functional.l1_loss(prediction, target)
+
+        for loss_term in self.loss_terms:
+            loss += loss_term(self.gaussians, view, self.iteration)
 
         self.strategy.step_pre_backward(
             params=self.params,

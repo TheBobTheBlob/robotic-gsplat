@@ -9,9 +9,9 @@ import torch
 
 import colmap
 
-from . import dataset, gaussian, localization, renderer, trainer
+from . import dataset, gaussian, localization, losses, renderer, trainer
 
-__all__ = ["dataset", "gaussian", "localization", "renderer", "trainer"]
+__all__ = ["dataset", "gaussian", "localization", "losses", "renderer", "trainer"]
 
 
 def train_gaussians() -> None:

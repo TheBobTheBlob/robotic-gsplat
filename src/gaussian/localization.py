@@ -112,6 +112,9 @@ def estimate_pose(
     start = time.perf_counter()
 
     iterations = 0
+    r: torch.Tensor | None = None
+    j: torch.Tensor | None = None
+    converged = False
     for level in downscale_levels:
         downscaled_view = dataset.downscale(view, level)
         offset, r, j, level_iterations, converged = refine(gaussians, downscaled_view, offset, steps, max_iterations)
@@ -122,6 +125,7 @@ def estimate_pose(
 
     seconds = time.perf_counter() - start
 
+    assert r is not None and j is not None
     pose_covariance = covariance(r, j)
     return PoseEstimate(
         offset=offset,
@@ -130,3 +134,11 @@ def estimate_pose(
         seconds=seconds,
         converged=converged and bool(torch.isfinite(pose_covariance).all()),
     )
+
+
+def pose_uncertainty(gaussians: gaussian.Gaussian, view: dataset.View, steps: torch.Tensor, downscale: int = 1) -> torch.Tensor:
+    view = dataset.downscale(view, downscale)
+    zero = torch.zeros(3, device=view.viewmat.device)
+    r = residuals(gaussians, view.viewmat, view)
+    j = jacobian(gaussians, view.viewmat, zero, view, steps)
+    return covariance(r, j)[:2, :2].trace()
