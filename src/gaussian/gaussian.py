@@ -45,6 +45,7 @@ class Gaussian(nn.Module):
                 "colors": torch.nn.Parameter(colors),
             }
         )
+
     def save_ply(self, file_path: pathlib.Path) -> None:
         file_path.parent.mkdir(parents=True, exist_ok=True)
         params = {name: parameter.detach().cpu() for name, parameter in self.params.items()}

@@ -20,6 +20,7 @@ class View:
     width: int
     height: int
     image: torch.Tensor
+    plane_normal: torch.Tensor | None = None
 
     def target(self) -> torch.Tensor:
         return self.image.float() / 255.0
@@ -50,7 +51,32 @@ def downscale(view: View, factor: int) -> View:
         width=width,
         height=height,
         image=image[0].permute(1, 2, 0).round().to(torch.uint8),
+        plane_normal=view.plane_normal,
     )
+
+
+def camera_centers(views: list[View]) -> torch.Tensor:
+    rotations = torch.stack([view.viewmat[:3, :3] for view in views])
+    translations = torch.stack([view.viewmat[:3, 3] for view in views])
+    return -(rotations.transpose(1, 2) @ translations.unsqueeze(-1)).squeeze(-1)
+
+
+def estimate_ground_normal(views: list[View]) -> torch.Tensor:
+    centers = camera_centers(views)
+    _, spread, directions = torch.linalg.svd(centers - centers.mean(dim=0))
+    if len(views) < 3 or spread[1] < 0.05 * spread[0] or spread[2] > 0.2 * spread[1]:
+        raise ValueError(
+            f"Camera centres do not span a plane (extent along principal axes: {spread.tolist()}); "
+            "pass the ground normal to set_ground_plane yourself"
+        )
+    normal = directions[-1]
+    mean_y_axis = torch.stack([view.viewmat[1, :3] for view in views]).mean(dim=0)
+    return normal if normal @ mean_y_axis >= 0 else -normal
+
+
+def set_ground_plane(views: list[View], normal: torch.Tensor) -> None:
+    for view in views:
+        view.plane_normal = view.viewmat[:3, :3] @ normal.to(view.viewmat)
 
 
 def _viewmat(image: pycolmap.Image) -> torch.Tensor:

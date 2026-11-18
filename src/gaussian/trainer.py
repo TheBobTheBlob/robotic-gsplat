@@ -4,6 +4,7 @@ from typing import Any
 import numpy as np
 import torch
 from gsplat import DefaultStrategy
+from gsplat.strategy.ops import reset_opa
 from torch.nn import functional
 
 from gaussian import dataset, gaussian, losses, renderer
@@ -20,10 +21,7 @@ class TrainerStep:
 
 
 def compute_scene_scale(views: list[dataset.View]) -> float:
-    rotations = torch.stack([view.viewmat[:3, :3] for view in views])
-    translations = torch.stack([view.viewmat[:3, 3] for view in views])
-    centers = -(rotations.transpose(1, 2) @ translations.unsqueeze(-1)).squeeze(-1)
-
+    centers = dataset.camera_centers(views)
     return 1.1 * torch.linalg.norm(centers - centers.mean(dim=0), dim=1).max().item()
 
 
@@ -99,6 +97,17 @@ class Trainer:
             info=info,
             packed=False,
         )
+
+        # gsplat 1.5.3 never resets opacities: its test `step % reset_every == 0 & step > 0` is always False
+        # because `&` binds tighter than `==`. Do the reset here. It only clamps, so it is harmless if a
+        # later gsplat release fixes the issue
+        if 0 < self.iteration < self.strategy.refine_stop_iter and self.iteration % self.strategy.reset_every == 0:
+            reset_opa(
+                params=self.params,
+                optimizers=self.optimizers,
+                state=self.strategy_state,
+                value=self.strategy.prune_opa * 2.0,
+            )
 
         self.iteration += 1
 

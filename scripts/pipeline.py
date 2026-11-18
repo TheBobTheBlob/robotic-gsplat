@@ -1,3 +1,5 @@
+import dataclasses
+import json
 import pathlib
 import random
 import time
@@ -14,36 +16,68 @@ DATASET = "playroom"
 
 SOURCE_FOLDER = DATASET_FOLDER / "db" / DATASET
 COLMAP_EXPORT_FOLDER = DATASET_FOLDER / "local" / DATASET
-RUN_FOLDER = pathlib.Path("runs") / DATASET
 
 COLMAP_MODE: Literal["exhaustive", "sequential"] = "exhaustive"
-REGENERATE_COLMAP = False
+REGENERATE_COLMAP = True
 
 ITERATIONS = 1_000
 TEST_EVERY = 8
 SEED = 42
 
-RENDER_SPLIT = "test"
-LOCALIZE_SPLIT = "test"
+# "photometric" is the baseline. Train it with this same script so that the data folder, iteration count
+# and seed match the run it is compared against.
+LOSS: Literal["photometric", "uncertainty"] = "photometric"
+LOSS_WEIGHT = 0.1
+LOSS_START = ITERATIONS // 2  # photometric warm-up before the uncertainty term switches on
+
+# Each loss gets its own folder, so one run never overwrites another's map.
+RUN_FOLDER = pathlib.Path("runs") / f"{DATASET}_{LOSS}"
+
+# Set True for a vehicle on flat ground whose camera is pitched or rolled: the planar pose is then defined
+# in the plane the cameras move in. Leave False for a level camera, and for handheld data like playroom.
+GROUND_PLANE_FROM_TRAJECTORY = False
+
+RENDER_SPLIT: Literal["test", "train", "all"] = "test"
+LOCALIZE_SPLIT: Literal["test", "train", "all"] = "test"
+LOCALIZE_STARTS = 3  # perturbed starts per view, besides the reference pose
+PERTURB_PIXELS = 10.0
+
+torch.manual_seed(SEED)  # densification samples new Gaussians at random
+RUN_FOLDER.mkdir(parents=True, exist_ok=True)
 
 
 # 1. COLMAP
 if REGENERATE_COLMAP:
-    colmap.extract(SOURCE_FOLDER, COLMAP_EXPORT_FOLDER, COLMAP_MODE)
+    image_folder = SOURCE_FOLDER / "images" if (SOURCE_FOLDER / "images").is_dir() else SOURCE_FOLDER
+    colmap.extract(image_folder, COLMAP_EXPORT_FOLDER, COLMAP_MODE)
 reconstruction = colmap.load(colmap.find(COLMAP_EXPORT_FOLDER))
 
+config = {
+    "data_folder": str(COLMAP_EXPORT_FOLDER),
+    "output_folder": str(RUN_FOLDER),
+    "iterations": ITERATIONS,
+    "test_every": TEST_EVERY,
+    "seed": SEED,
+    "loss": LOSS,
+    "loss_weight": LOSS_WEIGHT,
+    "loss_start": LOSS_START,
+}
+(RUN_FOLDER / "config.json").write_text(json.dumps(config))
 
 # 2. Initialize Gaussians and views
 gaussians = gaussian.Gaussian.from_reconstruction(reconstruction).to(gaussian.DEVICE)
 train_views, test_views = dataset.load_split(reconstruction, COLMAP_EXPORT_FOLDER, TEST_EVERY, gaussian.DEVICE)
-
+if GROUND_PLANE_FROM_TRAJECTORY:
+    dataset.set_ground_plane(train_views + test_views, dataset.estimate_ground_normal(train_views))
 
 # 3. Training
-scale = trainer.compute_scene_scale(train_views) 
-steps = torch.tensor([1e-3 * scale, 1e-3 * scale, 1e-3], device=gaussian.DEVICE)
+steps = localization.pixel_steps(gaussians, train_views)
 
-uncertain_loss = losses.uncertainty_loss(0.1, 1, steps)
-model_trainer = trainer.Trainer(gaussians=gaussians, views=train_views, loss_terms=[uncertain_loss])
+loss_terms: list[losses.LossTerm] = []
+if LOSS == "uncertainty":
+    loss_terms.append(losses.uncertainty_loss(weight=LOSS_WEIGHT, start=LOSS_START, steps=steps))
+
+model_trainer = trainer.Trainer(gaussians=gaussians, views=train_views, loss_terms=loss_terms)
 
 rng = random.Random(SEED)
 view_order = list(range(len(train_views)))
@@ -68,12 +102,12 @@ metrics = {
 
 
 gaussians.save(RUN_FOLDER / "gaussians.pt")
-# (RUN_FOLDER / "history.json").write_text(json.dumps([dataclasses.asdict(item) for item in history]))
-# (RUN_FOLDER / "metrics.json").write_text(json.dumps(metrics, indent=2))
+(RUN_FOLDER / "history.json").write_text(json.dumps([dataclasses.asdict(item) for item in history]))
+(RUN_FOLDER / "metrics.json").write_text(json.dumps(metrics, indent=2))
 
-# print(f"Training completed in {training_seconds:.2f}s")
-# print(f"Train PSNR: {metrics['train_psnr']:.2f}")
-# print(f"Test PSNR: {metrics['test_psnr']}")
+print(f"Training completed in {training_seconds:.2f}s")
+print(f"Train PSNR: {metrics['train_psnr']:.2f}")
+print(f"Test PSNR: {metrics['test_psnr']}")
 
 
 # 4. Rendering
@@ -95,30 +129,13 @@ with torch.no_grad():
 # 5. Localization
 views = {"train": train_views, "test": test_views, "all": train_views + test_views}[LOCALIZE_SPLIT]
 
-scale = trainer.compute_scene_scale(train_views)
-steps = torch.tensor([1e-3 * scale, 1e-3 * scale, 1e-3], device=gaussian.DEVICE)
-start = torch.zeros(3, device=gaussian.DEVICE)
+localization.estimate_pose(gaussians, views[0], torch.zeros(3, device=gaussian.DEVICE), steps)
 
-# Untimed warm-up (CUDA initialization)
-# localization.estimate_pose(gaussians, views[0], start, steps)
+results = localization.localize_views(gaussians, views, steps, LOCALIZE_STARTS, PERTURB_PIXELS, SEED)
+summary = localization.summarize(results)
 
-# results = []
+(RUN_FOLDER / f"localization_{LOCALIZE_SPLIT}.json").write_text(json.dumps(results))
+(RUN_FOLDER / f"localization_{LOCALIZE_SPLIT}_summary.json").write_text(json.dumps(summary, indent=2))
 
-for view in views:
-    estimate = localization.estimate_pose(gaussians, view, start, steps)
-
-    # results.append(
-    #     {
-    #         "view": view.name,
-    #         "offset": estimate.offset.tolist(),
-    #         "viewmat": localization.offset_viewmat(view.viewmat, estimate.offset).tolist(),
-    #         "covariance": estimate.covariance.tolist(),
-    #         "iterations": estimate.iterations,
-    #         "seconds": estimate.seconds,
-    #         "converged": estimate.converged,
-    #     }
-    # )
-
-# (RUN_FOLDER / f"localization_{LOCALIZE_SPLIT}.json").write_text(json.dumps(results))
-
-# print(f"Localized {len(results)} views")
+print(f"Localized {len(views)} views, {len(results)} runs")
+print(localization.format_summary(summary))

@@ -32,6 +32,7 @@ def train_gaussians() -> None:
     config = {key: str(value) if isinstance(value, pathlib.Path) else value for key, value in vars(args).items()}
     (args.output_folder / "config.json").write_text(json.dumps(config, indent=2))
 
+    torch.manual_seed(args.seed)
     reconstruction = colmap.load(colmap.find(args.data_folder))
     gaussians = gaussian.Gaussian.from_reconstruction(reconstruction).to(gaussian.DEVICE)
     train_views, test_views = dataset.load_split(reconstruction, args.data_folder, args.test_every, gaussian.DEVICE)
@@ -48,11 +49,12 @@ def train_gaussians() -> None:
 
         history.append(model_trainer.step(train_views[view_order[step % len(view_order)]]))
 
+    training_seconds = time.perf_counter() - start
     metrics: dict[str, float | None] = {
         "train_psnr": model_trainer.evaluate(train_views),
         "test_psnr": model_trainer.evaluate(test_views) if test_views else None,
         "num_gaussians": float(len(gaussians)),
-        "training_seconds": time.perf_counter() - start,
+        "training_seconds": training_seconds,
     }
 
     gaussians.save(args.output_folder / "gaussians.pt")
@@ -102,6 +104,13 @@ def localize_gaussians() -> None:
     parser.add_argument(
         "--output", type=pathlib.Path, default=None, help="results file (default: RUN_FOLDER/localization_SPLIT.json)"
     )
+    parser.add_argument(
+        "--starts", type=int, default=3, help="perturbed starts per view, besides the reference pose (default: 3)"
+    )
+    parser.add_argument(
+        "--perturb-pixels", type=float, default=10.0, help="size of the start perturbation in pixels (default: 10)"
+    )
+    parser.add_argument("--seed", type=int, default=0, help="seed for the perturbed starts (default: 0)")
     args = parser.parse_args()
 
     config = json.loads((args.run_folder / "config.json").read_text())
@@ -116,29 +125,18 @@ def localize_gaussians() -> None:
     if not views:
         raise ValueError(f"No {args.split} views to localize")
 
-    scale = trainer.compute_scene_scale(train_views)
-    steps = torch.tensor([1e-3 * scale, 1e-3 * scale, 1e-3], device=gaussian.DEVICE)
-    start = torch.zeros(3, device=gaussian.DEVICE)
+    steps = localization.pixel_steps(gaussians, train_views)
 
     # untimed warm-up: one-time CUDA setup
-    localization.estimate_pose(gaussians, views[0], start, steps)
+    localization.estimate_pose(gaussians, views[0], torch.zeros(3, device=gaussian.DEVICE), steps)
 
-    results = []
-    for view in views:
-        estimate = localization.estimate_pose(gaussians, view, start, steps)
-        results.append(
-            {
-                "view": view.name,
-                "offset": estimate.offset.tolist(),
-                "viewmat": localization.offset_viewmat(view.viewmat, estimate.offset).tolist(),
-                "covariance": estimate.covariance.tolist(),
-                "iterations": estimate.iterations,
-                "seconds": estimate.seconds,
-                "converged": estimate.converged,
-            }
-        )
+    results = localization.localize_views(gaussians, views, steps, args.starts, args.perturb_pixels, args.seed)
+    summary = localization.summarize(results)
 
     output_file.write_text(json.dumps(results))
+    output_file.with_name(f"{output_file.stem}_summary.json").write_text(json.dumps(summary))
+    print(localization.format_summary(summary))
+
 
 def export_gaussians() -> None:
     parser = argparse.ArgumentParser(description="Export a trained run's map to a standard 3DGS .ply file.")
