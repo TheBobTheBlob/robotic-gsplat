@@ -5,7 +5,8 @@ description = "Add your description here"
 readme = "README.md"
 authors = [
     { name = "Punit Turlapati", email = "punitsst@gmail.com" },
-    { name = "Nicolas Sanchez", email = "nico.a.s.c@hotmail.com" }
+    { name = "Nicolas Sanchez", email = "nico.a.s.c@hotmail.com" },
+    { name = "Nana Yaa Damtewaa Anti", email = "nanfc@umsystem.edu" }
 ]
 requires-python = ">=3.12"
 dependencies = [
