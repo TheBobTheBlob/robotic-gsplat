@@ -14,16 +14,14 @@ DEGENERATE = "degenerate"
 
 MAX_CONDITION = 1e10
 
-MAD_TO_STD = 1.4826  # consistency constant of the median absolute deviation for Gaussian data
+MAD_TO_STD = 1.4826
 
 
 @dataclass
 class CovarianceDiagnostics:
-    # Numerical facts about one covariance evaluation; status is "ok" or a failure cause
-
     status: str = "ok"
     sigma2: float = math.nan
-    eigenvalues: list[float] = field(default_factory=list)  # of the Jacobi-scaled information matrix
+    eigenvalues: list[float] = field(default_factory=list)
     condition: float = math.nan
     nonfinite_jacobian: int = 0
     num_residuals: int = 0
@@ -135,18 +133,12 @@ def covariance(r: torch.Tensor, j: torch.Tensor) -> torch.Tensor:
 
 
 def robust_scale(r: torch.Tensor, floor: float = 1.0 / 255.0) -> torch.Tensor:
-    # Robust residual standard deviation max(1.4826 * median|r - median r|, floor); not differentiated
     r = r.detach()
     mad = (r - r.median()).abs().median()
     return torch.clamp(MAD_TO_STD * mad, min=floor)
 
 
 def robust_weights(r: torch.Tensor, sigma: torch.Tensor, kind: str = "cauchy", c: float = 2.3849) -> torch.Tensor:
-    # IRLS weights w_i = psi(u_i) / u_i with u_i = r_i / sigma (Holland and Welsch, 1977), detached
-    # as in one IRLS step:
-    #   cauchy: 1 / (1 + (u/c)^2), default c = 2.3849 (95% Gaussian efficiency)
-    #   huber:  min(1, c/|u|), use c = 1.345 for 95% efficiency
-    #   none:   all ones (ordinary least squares)
     u = (r.detach() / sigma).abs()
     if kind == "cauchy":
         return 1.0 / (1.0 + (u / c) ** 2)
@@ -158,7 +150,6 @@ def robust_weights(r: torch.Tensor, sigma: torch.Tensor, kind: str = "cauchy", c
 
 
 def information_matrix(j: torch.Tensor, weights: torch.Tensor | None = None) -> torch.Tensor:
-    # J^T W J accumulated in float64 (3x3, symmetric by construction); differentiable in j
     j64 = j.to(torch.float64)
     weighted = j64 if weights is None else j64 * weights.to(torch.float64)[:, None]
     info = weighted.T @ j64
@@ -166,7 +157,6 @@ def information_matrix(j: torch.Tensor, weights: torch.Tensor | None = None) -> 
 
 
 def _jacobi_condition(information: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    # Eigenvalues and condition number of D^-1/2 A D^-1/2 with D = diag(A) (unit invariant)
     d = information.diagonal().clamp_min(1e-300).rsqrt()
     scaled = information * d[:, None] * d[None, :]
     eig = torch.linalg.eigvalsh(scaled)
@@ -180,11 +170,6 @@ def covariance_with_diagnostics(
     variance_inflation: float = 1.0,
     max_condition: float = MAX_CONDITION,
 ) -> tuple[torch.Tensor, CovarianceDiagnostics]:
-    # Laplace (Gauss-Newton) pose covariance kappa * sigma2 * (J^T W J)^-1 with diagnostics;
-    # sigma2 = r^T W r / (N - 3) and kappa (variance_inflation) accounts for residual correlation
-    # (1 assumes independent residuals; calibrate with the calibrate-kappa command). Unit invariant
-    # (Jacobi scaled) conditioning test instead of matrix_rank, Cholesky solve instead of inv, and
-    # the failure cause is returned in diagnostics.status; on failure an inf matrix is returned.
     diag = CovarianceDiagnostics(num_residuals=int(r.numel()))
     inf = torch.full((3, 3), math.inf, device=j.device, dtype=j.dtype)
 
@@ -336,8 +321,6 @@ def estimate_pose(
 def pose_information(
     gaussians: gaussian.Gaussian, view: dataset.View, steps: torch.Tensor, downscale: int = 1
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    # Residuals r [N] and finite difference Jacobian J [N, 3] at the view's reference pose; both stay
-    # attached to the autograd graph of the Gaussian parameters (7 renders).
     view = dataset.downscale(view, downscale)
     zero = torch.zeros(3, device=view.viewmat.device, dtype=view.viewmat.dtype)
     r = residuals(gaussians, view.viewmat, view)
