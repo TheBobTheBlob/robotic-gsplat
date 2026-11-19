@@ -26,14 +26,10 @@ SEED = 42
 
 # "photometric" is the baseline. Train it with this same script so that the data folder, iteration count
 # and seed match the run it is compared against.
-# "uncertainty" is the existing log(tr Sigma) loss. "information" is the bounded information loss
-# (config D) and "step" the bias aware one step localization loss (config F); both use a warm-up,
-# a linear ramp and gradient balancing, and were the variants tested in the synthetic study.
 LOSS: Literal["photometric", "uncertainty", "information", "step"] = "photometric"
 LOSS_WEIGHT = 0.1
 LOSS_START = ITERATIONS // 2  # photometric warm-up before the uncertainty term switches on
 
-# Settings for "information" and "step"
 RAMP = ITERATIONS // 5  # iterations over which the weight rises linearly to NEW_LOSS_WEIGHT
 NEW_LOSS_WEIGHT = 1.0  # effective strength is bounded by AUX_GRAD_RATIO
 AUX_GRAD_RATIO = 0.5  # auxiliary gradient norm <= 0.5 x photometric gradient norm, per parameter group

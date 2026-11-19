@@ -14,7 +14,6 @@ from gaussian import dataset, gaussian, losses, renderer
 logger = logging.getLogger(__name__)
 
 
-# Densification settings (unchanged); ``Trainer(strategy=...)`` overrides individual entries.
 DEFAULT_STRATEGY: dict[str, Any] = {
     "prune_opa": 0.005,
     "grow_grad2d": 0.0002,

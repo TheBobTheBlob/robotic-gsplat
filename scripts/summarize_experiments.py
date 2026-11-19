@@ -1,4 +1,4 @@
-"""Aggregate JSON results of run_experiments.py or synthetic_study.py into Markdown tables.
+"""Aggregate JSON results of run_experiments.py into Markdown tables.
 
 Reports mean and standard deviation over seeds for each configuration. Values that were not
 measured are shown as "n/a"; nothing is imputed.

@@ -1,4 +1,4 @@
-"""Evaluation utilities shared by the synthetic study and the real-data experiment scripts.
+"""Evaluation utilities for the experiment scripts.
 
 Nothing here affects training. Metrics:
 
@@ -12,7 +12,6 @@ Nothing here affects training. Metrics:
 """
 
 import math
-import time
 from dataclasses import asdict, dataclass
 
 import numpy as np
@@ -224,8 +223,3 @@ def calibrate_variance_inflation(trials: list[LocalizationTrial], dof: int = 3) 
 def trials_to_dicts(trials: list[LocalizationTrial]) -> list[dict]:
     return [asdict(t) for t in trials]
 
-
-def timed(fn, *args, **kwargs):  # type: ignore[no-untyped-def]
-    start = time.perf_counter()
-    result = fn(*args, **kwargs)
-    return result, time.perf_counter() - start

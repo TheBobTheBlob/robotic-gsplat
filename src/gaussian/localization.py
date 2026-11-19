@@ -12,9 +12,6 @@ STALLED = "stalled"
 MAX_ITERATIONS = "max_iterations"
 DEGENERATE = "degenerate"
 
-# Relative condition number (after Jacobi scaling) above which the information matrix is treated as
-# numerically singular when a covariance is reported. float64 Cholesky stays accurate well beyond
-# this; the threshold means "pose direction not observable", not round-off.
 MAX_CONDITION = 1e10
 
 MAD_TO_STD = 1.4826  # consistency constant of the median absolute deviation for Gaussian data

@@ -7,24 +7,6 @@ from PIL import Image
 
 from gaussian import dataset, gaussian
 
-# Rasterization backend. Defaults to gsplat's CUDA implementation. Tests and CPU experiments swap in
-# the pure PyTorch reference (``use_reference_backend``); production code never changes it.
-RASTERIZE = gsplat.rasterization
-
-
-def use_reference_backend() -> None:
-    """Route all rendering through ``gaussian.reference.rasterization`` (CPU / float64 capable)."""
-    global RASTERIZE
-    from gaussian import reference
-
-    RASTERIZE = reference.rasterization
-
-
-def use_gsplat_backend() -> None:
-    """Restore gsplat's CUDA rasterizer."""
-    global RASTERIZE
-    RASTERIZE = gsplat.rasterization
-
 
 def tensor_to_image(tensor: torch.Tensor) -> Image.Image:
     array = tensor.detach().clamp(0, 1).cpu().numpy()
@@ -43,7 +25,7 @@ def render(
     far_plane: float = 1e10,
     absgrad: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, dict[str, Any]]:
-    return RASTERIZE(
+    return gsplat.rasterization(
         means=gaussians.means,
         quats=gaussians.quats,
         scales=gaussians.scales,

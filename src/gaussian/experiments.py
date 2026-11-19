@@ -1,4 +1,4 @@
-"""Definitions of the experimental configurations A-E (shared by the synthetic and real-data scripts).
+"""Definitions of the experimental configurations A-F (shared by the training and experiment scripts).
 
 A      photometric only (original trainer)
 B      existing uncertainty loss 0.1 * log(tr Sigma_tt) from main, active from iteration 1

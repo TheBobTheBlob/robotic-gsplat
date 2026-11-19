@@ -1,31 +1,3 @@
-"""Auxiliary training objectives for control-aware 3DGS.
-
-Two families are provided.
-
-``uncertainty_loss`` (existing)
-    ``weight * log(tr Sigma_tt)``, unchanged from main. Kept as experiment B. Its gradient through the
-    pose Jacobian is not bounded, which produced needle shaped Gaussians in the synthetic study
-    (technical report, Chapter 3).
-
-``PoseInformationLoss`` (selected replacement)
-    A whitened, robust, calibrated Bayesian A-optimal criterion on the planar pose (Chapter 4)::
-
-        F      = J^T W J / sigma_hat^2                 Fisher information (robust IRLS weights W)
-        M      = S F S / kappa                         information relative to the reference scale S
-        L_unc  = (1/d) tr[(I + M)^-1]                  normalized posterior mean squared pose error
-
-    ``S = diag(s_x, s_z, s_theta)`` is the reference (prior) pose standard deviation, ``kappa >= 1``
-    is the variance-inflation factor for correlated residuals and ``d = 3``. ``L_unc`` lies in
-    ``(0, 1]``: it is 1 when the image carries no pose information and tends to 0 as the calibrated
-    posterior standard deviation becomes small compared with ``S``. ``I + M`` has all eigenvalues
-    >= 1, so its Cholesky factor always exists and the gradient is bounded even when ``J`` is rank
-    deficient. ``W`` and ``sigma_hat`` are treated as constants (one IRLS step), so the loss
-    gradient flows only through the finite-difference Jacobian ``J``.
-
-    The candidate objectives A to D from the investigation are available through ``objective`` for
-    controlled comparisons (``information_objective``).
-"""
-
 import logging
 import math
 import warnings
@@ -58,9 +30,6 @@ type LossTerm = Callable[[gaussian.Gaussian, dataset.View, int], "torch.Tensor |
 OBJECTIVES = ("bayes_a", "a_optimal", "d_optimal", "log_information", "bounded_logdet")
 
 
-# --------------------------------------------------------------------------------------------------
-# Existing objective (experiment B), unchanged from main
-# --------------------------------------------------------------------------------------------------
 
 
 def uncertainty_loss(weight: float, start: int, steps: torch.Tensor, downscale: int = 1) -> LossTerm:
@@ -77,9 +46,6 @@ def uncertainty_loss(weight: float, start: int, steps: torch.Tensor, downscale: 
     return term
 
 
-# --------------------------------------------------------------------------------------------------
-# Information objectives on a whitened 3x3 information matrix
-# --------------------------------------------------------------------------------------------------
 
 
 @dataclass
@@ -150,9 +116,6 @@ def information_objective(
     return ObjectiveResult(value, "ok", eigenvalues)
 
 
-# --------------------------------------------------------------------------------------------------
-# Selected training objective
-# --------------------------------------------------------------------------------------------------
 
 
 @dataclass
@@ -265,9 +228,6 @@ def pose_information_loss(config: UncertaintyConfig) -> PoseInformationLoss:
     return PoseInformationLoss(config)
 
 
-# --------------------------------------------------------------------------------------------------
-# Bias-aware replacement: expected one-step localization error (configuration F)
-# --------------------------------------------------------------------------------------------------
 
 
 @dataclass
@@ -392,9 +352,6 @@ class LocalizationStepLoss:
         return LossOutput((beta * value).to(dtype), diagnostics, balanced=True)
 
 
-# --------------------------------------------------------------------------------------------------
-# Optional geometric regularizer (experiment E)
-# --------------------------------------------------------------------------------------------------
 
 
 def anisotropy_loss(weight: float, max_ratio: float = 10.0, start: int = 0) -> LossTerm:
