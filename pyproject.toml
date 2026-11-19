@@ -27,9 +27,6 @@ dev = [
     "ruff>=0.17.4",
 ]
 
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-
 [project.scripts]
 extract-colmaps = "colmap:main"
 train-gaussians = "gaussian:train_gaussians"
