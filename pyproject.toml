@@ -24,7 +24,6 @@ dependencies = [
 [dependency-groups]
 dev = [
     "mypy>=2.4.1",
-    "pytest>=8.0",
     "ruff>=0.17.4",
 ]
 
@@ -56,5 +55,5 @@ check_untyped_defs = true
 warn_unused_ignores = true
 
 [[tool.mypy.overrides]]
-module = ["gsplat.*", "scipy.spatial.*", "scipy.stats.*"]
+module = ["gsplat.*", "scipy.spatial.*"]
 ignore_missing_imports = true
