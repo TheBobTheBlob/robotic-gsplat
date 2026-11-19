@@ -53,15 +53,12 @@ def psnr(prediction: torch.Tensor, target: torch.Tensor) -> float:
 
 
 class Trainer:
-    """Photometric 3DGS trainer with optional auxiliary loss terms.
-
-    Loss terms may return a tensor (added to the loss, as before) or a ``losses.LossOutput``. Terms
-    flagged ``balanced`` are differentiated separately. If ``aux_grad_ratio`` is set, their gradient
-    for each parameter group is scaled by ``min(1, aux_grad_ratio * ||g_photo|| / ||g_aux||)`` before
-    it is added, so the auxiliary term cannot dominate the photometric one. With
-    ``aux_grad_mode="element"`` the bound is applied per element instead, which keeps the sign of
-    the photometric gradient under Adam. Non finite auxiliary gradients are skipped and counted.
-    """
+    # Photometric 3DGS trainer with optional auxiliary loss terms. Terms may return a tensor (added
+    # to the loss) or a LossOutput; terms flagged `balanced` are differentiated separately and, if
+    # aux_grad_ratio is set, their per-parameter-group gradient is scaled by
+    # min(1, aux_grad_ratio * ||g_photo|| / ||g_aux||) so the auxiliary term cannot dominate. With
+    # aux_grad_mode="element" the bound is per element (keeps the sign of the photometric gradient
+    # under Adam). Non finite auxiliary gradients are skipped and counted.
 
     def __init__(
         self,

@@ -13,13 +13,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class LossOutput:
-    """Value of an auxiliary loss term plus scalar diagnostics.
-
-    ``balanced=True`` asks the trainer to apply gradient-norm balancing to this term (its gradient is
-    computed separately and, per parameter group, scaled so that its norm never exceeds
-    ``Trainer.aux_grad_ratio`` times the photometric gradient norm).
-    """
-
+    # balanced=True asks the trainer to gradient-norm balance this term against the photometric loss
     value: torch.Tensor
     diagnostics: dict[str, float] = field(default_factory=dict)
     balanced: bool = False
@@ -63,19 +57,15 @@ def _cholesky(h: torch.Tensor) -> tuple[torch.Tensor, int]:
 def information_objective(
     m: torch.Tensor, objective: str = "bayes_a", lam: float = 1.0, num_residuals: int = 1
 ) -> ObjectiveResult:
-    """Evaluate a design criterion on a symmetric PSD, dimensionless information matrix ``m`` (d x d).
-
-    ``bayes_a``          (1/d) tr[(I + M)^-1]                      selected objective
-    ``a_optimal``        tr[(M + lam I)^-1]                        candidate A
-    ``d_optimal``        -log det(M + lam I)                       candidate B
-    ``log_information``  -log det(I + M / lam)                     candidate C (= B + d log lam)
-    ``bounded_logdet``   (1/d) log det[I + (I + M/(N lam))^-1]     candidate D
-
-    All are computed from a Cholesky factor ``L`` of a matrix whose eigenvalues are bounded below
-    (by 1 or by ``lam``), using ``log det = 2 sum log diag L`` and ``tr(H^-1) = ||L^-1||_F^2``
-    (triangular solve, no explicit inverse). If the factorization fails the value is NaN and the
-    status names the cause; the caller decides what to do (the loss term records and skips it).
-    """
+    # Design criteria on a symmetric PSD, dimensionless information matrix m (d x d), all computed
+    # from a Cholesky factor L of a matrix whose eigenvalues are bounded below (by 1 or by lam):
+    #   bayes_a          (1/d) tr[(I + M)^-1]                      selected objective
+    #   a_optimal        tr[(M + lam I)^-1]                        candidate A
+    #   d_optimal        -log det(M + lam I)                       candidate B
+    #   log_information  -log det(I + M / lam)                     candidate C (= B + d log lam)
+    #   bounded_logdet   (1/d) log det[I + (I + M/(N lam))^-1]     candidate D
+    # log det = 2 sum log diag L and tr(H^-1) = ||L^-1||_F^2 (triangular solve, no explicit inverse).
+    # If the factorization fails the value is NaN and status names the cause.
     d = m.shape[-1]
     eye = torch.eye(d, dtype=m.dtype, device=m.device)
     m = 0.5 * (m + m.T)
@@ -120,41 +110,25 @@ def information_objective(
 
 @dataclass
 class UncertaintyConfig:
-    """Hyperparameters of ``PoseInformationLoss``. Units are those of the pose state (scene units, rad).
-
-    weight            beta_max, final weight of the term.
-    start             first iteration at which the term is active (photometric warm-up before it).
-    ramp              number of iterations over which beta rises linearly from 0 to ``weight``.
-    every             evaluate the term every ``every`` iterations (cost control; 1 = every step).
-    steps             finite-difference steps (h_x, h_z, h_theta) for the pose Jacobian.
-    reference_scale   S = (s_x, s_z, s_theta): reference pose standard deviation used for whitening
-                      and as the Gaussian prior. Information beyond this precision is not rewarded.
-    variance_inflation kappa >= 1: residual-correlation inflation of the Laplace covariance
-                      (calibrate with scripts/calibrate_kappa.py; 1 assumes independent residuals).
-    robust            "cauchy", "huber" or "none": IRLS weighting of residuals.
-    robust_c          tuning constant of the robust weight in units of sigma_hat.
-    sigma_floor       lower bound of the robust residual scale sigma_hat (intensity units).
-    downscale         image downscale factor at which the information is evaluated.
-    objective         one of OBJECTIVES; "bayes_a" is the selected one, others are for comparisons.
-    lam               lambda for candidates A to D.
-    """
-
-    weight: float = 1.0
-    start: int = 0
-    ramp: int = 0
-    every: int = 1
-    steps: tuple[float, float, float] = (1e-3, 1e-3, 1e-3)
+    # Hyperparameters of PoseInformationLoss; units are those of the pose state (scene units, rad).
+    weight: float = 1.0  # beta_max, final weight of the term
+    start: int = 0  # first active iteration (photometric warm-up before it)
+    ramp: int = 0  # iterations over which beta rises linearly from 0 to weight
+    every: int = 1  # evaluate the term every `every` iterations (1 = every step)
+    steps: tuple[float, float, float] = (1e-3, 1e-3, 1e-3)  # FD steps (h_x, h_z, h_theta)
+    # S = (s_x, s_z, s_theta): reference pose standard deviation used for whitening and as the prior
     reference_scale: tuple[float, float, float] = (1e-3, 1e-3, 1e-3)
+    # kappa >= 1: residual-correlation inflation of the Laplace covariance (calibrate-kappa command)
     variance_inflation: float = 1.0
-    robust: str = "cauchy"
-    robust_c: float = 2.3849
-    sigma_floor: float = 1.0 / 255.0
-    downscale: int = 1
-    objective: str = "bayes_a"
-    lam: float = 1.0
+    robust: str = "cauchy"  # "cauchy", "huber" or "none": IRLS weighting of residuals
+    robust_c: float = 2.3849  # tuning constant of the robust weight in units of sigma_hat
+    sigma_floor: float = 1.0 / 255.0  # lower bound of the robust residual scale
+    downscale: int = 1  # image downscale at which the information is evaluated
+    objective: str = "bayes_a"  # one of OBJECTIVES
+    lam: float = 1.0  # lambda for candidates A to D
 
     def beta(self, iteration: int) -> float:
-        """Weight schedule beta(t): 0 before ``start``, linear ramp over ``ramp`` steps, then ``weight``."""
+        # Weight schedule: 0 before start, linear ramp over `ramp` steps, then weight
         if iteration < self.start:
             return 0.0
         if self.ramp <= 0:
@@ -163,12 +137,8 @@ class UncertaintyConfig:
 
 
 class PoseInformationLoss:
-    """Loss term implementing the selected objective; returns ``LossOutput`` with diagnostics.
-
-    Failures (non-finite Jacobian, failed factorization) are never silent: the term returns a zero
-    value with ``diagnostics["unc/failed"] = 1`` and ``status`` recorded in ``failures``, and a warning
-    is logged. ``failures`` keeps a count per cause for the whole run.
-    """
+    # Failures (non-finite Jacobian, failed factorization) are never silent: zero value with
+    # diagnostics["unc/failed"] = 1, status counted in failures, and a warning logged.
 
     def __init__(self, config: UncertaintyConfig) -> None:
         if config.objective not in OBJECTIVES:
@@ -224,7 +194,6 @@ class PoseInformationLoss:
 
 
 def pose_information_loss(config: UncertaintyConfig) -> PoseInformationLoss:
-    """Factory mirroring ``uncertainty_loss`` for the selected objective."""
     return PoseInformationLoss(config)
 
 
@@ -232,27 +201,20 @@ def pose_information_loss(config: UncertaintyConfig) -> PoseInformationLoss:
 
 @dataclass
 class StepLossConfig:
-    """Hyperparameters of ``LocalizationStepLoss``.
-
-    reference_scale  S: standard deviation of the sampled initial pose error delta ~ N(0, S^2); also the
-                     prior of the damped Gauss-Newton (MAP) step and the whitening of the error.
-    robust_c         Cauchy scale applied to the whitened post-step error (bounds the gradient).
-    seed             seed of the perturbation generator (reproducible across configurations).
-    Other fields as in ``UncertaintyConfig``.
-    """
-
+    # Hyperparameters of LocalizationStepLoss; other fields as in UncertaintyConfig.
     weight: float = 1.0
     start: int = 0
     ramp: int = 0
     every: int = 1
     steps: tuple[float, float, float] = (1e-3, 1e-3, 1e-3)
+    # S: std of the sampled initial pose error delta ~ N(0, S^2); prior of the MAP step and whitening
     reference_scale: tuple[float, float, float] = (1e-3, 1e-3, 1e-3)
     robust: str = "cauchy"
-    robust_c: float = 2.3849
+    robust_c: float = 2.3849  # Cauchy scale of the whitened post-step error (bounds the gradient)
     error_c: float = 3.0
     sigma_floor: float = 1.0 / 255.0
     downscale: int = 1
-    seed: int = 0
+    seed: int = 0  # perturbation generator (reproducible across configurations)
 
     def beta(self, iteration: int) -> float:
         return UncertaintyConfig(weight=self.weight, start=self.start, ramp=self.ramp).beta(iteration)
@@ -266,12 +228,9 @@ def whitened_step_error(
     weights: torch.Tensor,
     sigma: torch.Tensor,
 ) -> tuple[torch.Tensor, str]:
-    """Whitened error ``S^-1 (delta + Delta)`` after one damped Gauss-Newton (MAP) step, in float64.
-
-    ``Delta = -(J^T W J / sigma^2 + S^-2)^-1 J^T W r / sigma^2`` computed in whitened coordinates
-    (``J S``), where the system matrix is ``I + S J^T W J S / sigma^2`` (eigenvalues >= 1) and is
-    solved by Cholesky. Returns the error and ``"ok"`` or the failure cause.
-    """
+    # Whitened error S^-1 (delta + Delta) after one damped Gauss-Newton (MAP) step, in float64:
+    # Delta = -(J^T W J / sigma^2 + S^-2)^-1 J^T W r / sigma^2, computed in whitened coordinates
+    # (J S) where the system matrix is I + S J^T W J S / sigma^2 (eigenvalues >= 1), Cholesky-solved.
     js = j.to(torch.float64) * scale[None, :]
     w = weights.to(torch.float64)
     sigma2 = sigma.to(torch.float64) ** 2
@@ -285,23 +244,14 @@ def whitened_step_error(
 
 
 class LocalizationStepLoss:
-    """Expected whitened error after one damped Gauss-Newton step from a random initial pose error.
-
-    For delta ~ N(0, S^2), with r_d = r(delta), J_d = J(delta) (finite differences at delta), frozen IRLS
-    weights W and scale sigma_hat::
-
-        H     = J_d^T W J_d / sigma_hat^2 + S^-2          (posterior precision, always >= S^-2)
-        Delta = -H^-1 J_d^T W r_d / sigma_hat^2            (MAP / Levenberg-Marquardt step)
-        e     = S^-1 (delta + Delta)                       (whitened error after the step)
-        L     = (1/d) sum_i rho_c(e_i),  rho_c(e) = (c^2/2) log(1 + e^2/c^2)
-
-    Under the linear-Gaussian model with model mismatch b (render at the true pose minus the noiseless
-    observation), E[e e^T] = S^-1 H^-1 S^-1 + S^-1 H^-1 F_b H^-1 S^-1, i.e. the expectation of the
-    squared error is d times the selected Bayesian A-criterion plus a bias term (technical report,
-    Chapter 4.4). Residual correlation is accounted for implicitly because the realized residuals are
-    used, so no variance inflation kappa is needed. The Cauchy function bounds the gradient for
-    failed steps.
-    """
+    # Expected whitened error after one damped Gauss-Newton step from delta ~ N(0, S^2), with frozen
+    # IRLS weights W and scale sigma_hat:
+    #   H     = J_d^T W J_d / sigma_hat^2 + S^-2   (posterior precision, always >= S^-2)
+    #   Delta = -H^-1 J_d^T W r_d / sigma_hat^2    (MAP step)
+    #   e     = S^-1 (delta + Delta)               (whitened error after the step)
+    #   L     = (1/d) sum_i rho_c(e_i), rho_c(e) = (c^2/2) log(1 + e^2/c^2)
+    # E[e e^T] = S^-1 H^-1 S^-1 + S^-1 H^-1 F_b H^-1 S^-1 (technical report, Chapter 4.4), so no
+    # variance inflation kappa is needed; the Cauchy function bounds the gradient for failed steps.
 
     def __init__(self, config: StepLossConfig) -> None:
         self.config = config
@@ -355,11 +305,8 @@ class LocalizationStepLoss:
 
 
 def anisotropy_loss(weight: float, max_ratio: float = 10.0, start: int = 0) -> LossTerm:
-    """Scale-ratio regularizer ``weight * mean(max(s_max / s_min, r) - r)`` (Xie et al., PhysGaussian, 2024).
-
-    Penalizes only Gaussians whose largest-to-smallest scale ratio exceeds ``max_ratio``. It targets
-    the needle-shaped Gaussians observed with the legacy objective and is inactive for ordinary ones.
-    """
+    # Scale-ratio regularizer weight * mean(max(s_max / s_min, r) - r) (Xie et al., PhysGaussian, 2024);
+    # penalizes only Gaussians whose scale ratio exceeds max_ratio.
 
     def term(gaussians: gaussian.Gaussian, view: dataset.View, iteration: int) -> LossOutput:
         if iteration < start or weight <= 0:

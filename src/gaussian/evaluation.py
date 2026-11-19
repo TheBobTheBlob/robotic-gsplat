@@ -1,15 +1,11 @@
-"""Evaluation utilities for the experiment scripts.
-
-Nothing here affects training. Metrics:
-
-* reconstruction: PSNR (as in ``trainer.psnr``), SSIM (Wang et al., 2004; 11x11 Gaussian window,
-  sigma 1.5), Gaussian count, scale anisotropy statistics, opacity statistics;
-* uncertainty at the reference pose: Laplace covariance trace / log-determinant / eigenvalues /
-  Jacobi-scaled condition number, and the legacy scalar;
-* localization: Monte Carlo pose estimation from random initial perturbations, translation and
-  rotation errors, success rate, convergence, runtime, and NEES ``e^T Sigma^-1 e`` (consistency of the
-  predicted covariance; E[NEES] = 3 for a calibrated 3-dof estimator, Bar-Shalom et al., 2001).
-"""
+# Evaluation utilities for the experiment scripts; nothing here affects training. Metrics:
+# * reconstruction: PSNR (as in trainer.psnr), SSIM (Wang et al., 2004; 11x11 Gaussian window,
+#   sigma 1.5), Gaussian count, scale anisotropy statistics, opacity statistics;
+# * uncertainty at the reference pose: Laplace covariance trace / log-determinant / eigenvalues /
+#   Jacobi-scaled condition number, and the legacy scalar;
+# * localization: Monte Carlo pose estimation from random initial perturbations, translation and
+#   rotation errors, success rate, convergence, runtime, and NEES e^T Sigma^-1 e (consistency of
+#   the predicted covariance; E[NEES] = 3 for a calibrated 3-dof estimator, Bar-Shalom et al., 2001).
 
 import math
 from dataclasses import asdict, dataclass
@@ -22,7 +18,7 @@ from gaussian import dataset, gaussian, localization, renderer, trainer
 
 
 def ssim(prediction: torch.Tensor, target: torch.Tensor, window: int = 11, sigma: float = 1.5) -> float:
-    """Mean SSIM of two [H, W, C] images in [0, 1] (Wang et al., 2004), Gaussian window, valid region."""
+    # Mean SSIM of two [H, W, C] images in [0, 1] (Wang et al., 2004), Gaussian window, valid region
     x = prediction.clamp(0, 1).permute(2, 0, 1)[None].float()
     y = target.permute(2, 0, 1)[None].float()
     channels = x.shape[1]
@@ -56,7 +52,7 @@ def reconstruction_metrics(gaussians: gaussian.Gaussian, views: list[dataset.Vie
 
 @torch.no_grad()
 def geometry_metrics(gaussians: gaussian.Gaussian, scene_scale: float) -> dict[str, float]:
-    """Statistics that expose needle-shaped ('spike') Gaussians."""
+    # Statistics that expose needle-shaped ('spike') Gaussians
     scales = gaussians.scales
     ratio = scales.max(dim=-1).values / scales.min(dim=-1).values.clamp_min(1e-12)
     opacity = gaussians.opacities
@@ -81,7 +77,7 @@ def geometry_metrics(gaussians: gaussian.Gaussian, scene_scale: float) -> dict[s
 def uncertainty_at_reference(
     gaussians: gaussian.Gaussian, view: dataset.View, steps: torch.Tensor, variance_inflation: float = 1.0
 ) -> dict[str, float | str]:
-    """Laplace covariance at the view's true pose (no pose estimation)."""
+    # Laplace covariance at the view's true pose (no pose estimation)
     r, j = localization.pose_information(gaussians, view, steps)
     cov, diag = localization.covariance_with_diagnostics(r, j, variance_inflation=variance_inflation)
     legacy = localization.covariance(r, j)[:2, :2].trace()
@@ -133,11 +129,9 @@ def monte_carlo_localization(
     max_iterations: int = 20,
     variance_inflation: float = 1.0,
 ) -> list[LocalizationTrial]:
-    """Localize each view from ``trials_per_view`` initial offsets drawn from N(0, diag(sigma0^2)).
-
-    The true offset is zero because ``view.viewmat`` is the reference pose, so the estimate *is* the
-    error. The same seed gives the same perturbations for every map, so comparisons are paired.
-    """
+    # Localize each view from trials_per_view initial offsets drawn from N(0, diag(sigma0^2)); the
+    # true offset is zero because view.viewmat is the reference pose, so the estimate is the error.
+    # The same seed gives the same perturbations for every map, so comparisons are paired.
     generator = torch.Generator().manual_seed(seed)
     device = gaussians.means.device
     sig = torch.tensor(sigma0)
@@ -201,19 +195,17 @@ def summarize_trials(trials: list[LocalizationTrial]) -> dict[str, float]:
         "mean_iterations": float(np.mean([x.iterations for x in trials])),
     }
     if pred.size > 2 and np.all(np.isfinite(pred)):
-        from scipy.stats import spearmanr
+        from scipy.stats import spearmanr  # type: ignore[import-untyped]
 
         summary["spearman_pred_vs_actual"] = float(spearmanr(pred, actual).statistic)
     return summary
 
 
 def calibrate_variance_inflation(trials: list[LocalizationTrial], dof: int = 3) -> float:
-    """Variance-inflation estimate ``kappa = max(1, mean NEES / dof)`` from successful trials.
-
-    If residual correlation makes the Laplace covariance too small by a factor kappa, NEES computed
-    with kappa = 1 has mean ``kappa * dof``. Use *training* views of a photometric map to calibrate,
-    and report the evaluation on held-out views.
-    """
+    # Variance-inflation estimate kappa = max(1, mean NEES / dof) from successful trials: if
+    # residual correlation makes the Laplace covariance too small by a factor kappa, NEES computed
+    # with kappa = 1 has mean kappa * dof. Calibrate on training views of a photometric map, and
+    # report the evaluation on held-out views.
     nees = [x.nees for x in trials if x.success and math.isfinite(x.nees)]
     if not nees:
         return math.nan

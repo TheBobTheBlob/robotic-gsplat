@@ -1,18 +1,13 @@
-"""Real-data comparison of configurations A-E (GPU, gsplat CUDA backend).
-
-For each configuration and seed: train from the same COLMAP initialization and split, then measure
-reconstruction (PSNR, SSIM, optional LPIPS), Gaussian geometry, uncertainty at the reference pose,
-Monte Carlo localization from perturbed starts (small and wide), covariance consistency (NEES),
-training time, localization time, rendering FPS, peak GPU memory and model size.
-
-kappa (variance inflation) is calibrated once from configuration A on training views, then used
-for all uncertainty-aware configurations and for every reported covariance (NEES with and without
-calibration are both written).
-
-Example (playroom, three seeds):
-  uv run python scripts/run_experiments.py datasets/local/playroom runs/study_playroom \\
-      --configs A B C D E F --seeds 42 43 44 --iterations 5000
-"""
+# Real-data comparison of configurations A-F (GPU, gsplat CUDA backend).
+# For each configuration and seed: train from the same COLMAP initialization and split, then
+# measure reconstruction (PSNR, SSIM, optional LPIPS), Gaussian geometry, uncertainty at the
+# reference pose, Monte Carlo localization from perturbed starts (small and wide), covariance
+# consistency (NEES), training time, localization time, rendering FPS, peak GPU memory and
+# model size. kappa (variance inflation) is calibrated once from configuration A on training
+# views, then used for all uncertainty-aware configurations; NEES is written with and without
+# calibration. Example (playroom, three seeds):
+#   uv run python scripts/run_experiments.py datasets/local/playroom runs/study_playroom \
+#       --configs A B C D E F --seeds 42 43 44 --iterations 5000
 
 import argparse
 import json
@@ -20,11 +15,93 @@ import math
 import pathlib
 import random
 import time
+from dataclasses import dataclass, replace
 
 import torch
 
 import colmap
-from gaussian import dataset, evaluation, experiments, gaussian, renderer, trainer
+from gaussian import dataset, evaluation, gaussian, localization, losses, renderer, trainer
+
+# Experimental configurations compared by this script.
+# A      photometric only (original trainer)
+# B      existing uncertainty loss 0.1 * log(tr Sigma_tt) from main, active from iteration 1
+# Binfo  ablation of B: gradient only through the Jacobian J (sigma^2 detached)
+# Bsig   ablation of B: gradient only through sigma^2 (J detached)
+# C0     selected objective at B's weight (0.1) and schedule (start 1), no gradient balancing
+# C      selected objective, start 1, weight 1, gradient-norm balancing (ratio 0.5)
+# D      C + photometric warm-up (30 %) and linear ramp (20 %)
+# E      D + anisotropy regularizer (PhysGaussian form)
+# F      bias-aware replacement: expected one-step localization error, D's schedule and balancing
+CONFIG_NAMES = ("A", "B", "Binfo", "Bsig", "C0", "C", "D", "E", "F")
+
+
+@dataclass
+class ExperimentSettings:
+    iterations: int
+    steps: tuple[float, float, float]
+    kappa: float = 1.0
+    grad_ratio: float = 0.5
+    grad_mode: str = "group"
+    objective: str = "bayes_a"
+    warmup_fraction: float = 0.3
+    ramp_fraction: float = 0.2
+    aniso_weight: float = 0.1
+    aniso_ratio: float = 10.0
+    downscale: int = 1
+    step_scale: tuple[float, float, float] | None = None  # perturbation std for F (default: steps)
+
+
+def _legacy_ablation(part: str, steps: torch.Tensor) -> losses.LossTerm:
+    def term(gaussians, view, iteration):  # type: ignore[no-untyped-def]
+        if iteration < 1:
+            return gaussians.means.new_zeros(())
+        r, j = localization.pose_information(gaussians, view, steps)
+        r, j = (r.detach(), j) if part == "info" else (r, j.detach())
+        u = localization.covariance(r, j)[:2, :2].trace()
+        return gaussians.means.new_zeros(()) if not torch.isfinite(u) else 0.1 * torch.log(u)
+
+    return term
+
+
+def build_loss_terms(name: str, s: ExperimentSettings, device: torch.device) -> tuple[list, float | None]:
+    if name not in CONFIG_NAMES:
+        raise ValueError(f"Unknown configuration {name!r}; expected one of {CONFIG_NAMES}")
+    steps = torch.tensor(s.steps, device=device)
+    if name == "A":
+        return [], None
+    if name == "B":
+        return [losses.uncertainty_loss(0.1, 1, steps, s.downscale)], None
+    if name == "Binfo":
+        return [_legacy_ablation("info", steps)], None
+    if name == "Bsig":
+        return [_legacy_ablation("sig", steps)], None
+
+    base = losses.UncertaintyConfig(
+        steps=s.steps,
+        reference_scale=s.steps,
+        variance_inflation=s.kappa,
+        objective=s.objective,
+        downscale=s.downscale,
+    )
+    if name == "C0":
+        return [losses.pose_information_loss(replace(base, weight=0.1, start=1, ramp=0))], None
+    if name == "C":
+        return [losses.pose_information_loss(replace(base, weight=1.0, start=1, ramp=0))], s.grad_ratio
+    warm, ramp = int(s.warmup_fraction * s.iterations), int(s.ramp_fraction * s.iterations)
+    if name == "F":
+        step_cfg = losses.StepLossConfig(
+            weight=1.0,
+            start=warm,
+            ramp=ramp,
+            steps=s.steps,
+            reference_scale=s.step_scale or s.steps,
+            downscale=s.downscale,
+        )
+        return [losses.LocalizationStepLoss(step_cfg)], s.grad_ratio
+    terms: list = [losses.pose_information_loss(replace(base, weight=1.0, start=warm, ramp=ramp))]
+    if name == "E":
+        terms.append(losses.anisotropy_loss(s.aniso_weight, s.aniso_ratio))
+    return terms, s.grad_ratio
 
 
 def rendering_fps(gaussians: gaussian.Gaussian, views: list[dataset.View], repeats: int = 3) -> float:
@@ -59,11 +136,11 @@ def lpips_metric(gaussians: gaussian.Gaussian, views: list[dataset.View]) -> flo
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description="Train and evaluate loss configurations A-F on a dataset")
     parser.add_argument("data_folder", type=pathlib.Path)
     parser.add_argument("output_folder", type=pathlib.Path)
     parser.add_argument(
-        "--configs", nargs="+", default=["A", "B", "C", "D", "E", "F"], choices=experiments.CONFIG_NAMES
+        "--configs", nargs="+", default=["A", "B", "C", "D", "E", "F"], choices=CONFIG_NAMES
     )
     parser.add_argument("--seeds", nargs="+", type=int, default=[42])
     parser.add_argument("--iterations", type=int, default=5000)
@@ -83,7 +160,8 @@ def main() -> None:
     train_views, test_views = dataset.load_split(reconstruction, args.data_folder, args.test_every, gaussian.DEVICE)
     scale = trainer.compute_scene_scale(train_views)
     steps = torch.tensor([args.fd_step * scale, args.fd_step * scale, args.fd_step], device=gaussian.DEVICE)
-    sigma0 = tuple(args.perturbation_px * float(s) for s in steps.cpu())
+    sx, sy, sz = (float(s) for s in steps.cpu())
+    sigma0 = (args.perturbation_px * sx, args.perturbation_px * sy, args.perturbation_px * sz)
     loc = {
         "steps": steps,
         "trials_per_view": args.trials,
@@ -99,9 +177,9 @@ def main() -> None:
                 kappa = json.loads(calib_file.read_text())["calibrated_kappa"] if calib_file.exists() else 1.0
             torch.manual_seed(seed)
             gaussians = gaussian.Gaussian.from_reconstruction(reconstruction).to(gaussian.DEVICE)
-            settings = experiments.ExperimentSettings(
+            settings = ExperimentSettings(
                 iterations=args.iterations,
-                steps=tuple(float(s) for s in steps.cpu()),
+                steps=(sx, sy, sz),
                 kappa=kappa or 1.0,
                 grad_ratio=args.grad_ratio,
                 grad_mode=args.grad_mode,
@@ -109,7 +187,7 @@ def main() -> None:
                 downscale=args.uncertainty_downscale,
                 step_scale=sigma0,
             )
-            terms, ratio = experiments.build_loss_terms(name, settings, gaussian.DEVICE)
+            terms, ratio = build_loss_terms(name, settings, gaussian.DEVICE)
             model = trainer.Trainer(
                 gaussians,
                 train_views,

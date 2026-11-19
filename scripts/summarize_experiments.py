@@ -1,10 +1,6 @@
-"""Aggregate JSON results of run_experiments.py into Markdown tables.
-
-Reports mean and standard deviation over seeds for each configuration. Values that were not
-measured are shown as "n/a"; nothing is imputed.
-
-  python scripts/summarize_experiments.py runs/study_playroom > runs/study_playroom/summary.md
-"""
+# Aggregate JSON results of run_experiments.py into Markdown tables (mean and standard deviation
+# over seeds per configuration; unmeasured values are "n/a", nothing is imputed).
+#   python scripts/summarize_experiments.py runs/study_playroom > runs/study_playroom/summary.md
 
 import json
 import math
@@ -12,8 +8,9 @@ import pathlib
 import statistics
 import sys
 from collections import defaultdict
+from typing import Any
 
-COLUMNS = {
+COLUMNS: dict[str, list[tuple[str, tuple[str, ...]]]] = {
     "Reconstruction": [
         ("test PSNR", ("test", "psnr")),
         ("test SSIM", ("test", "ssim")),
@@ -46,7 +43,7 @@ COLUMNS = {
 }
 
 
-def get(result: dict, path: tuple[str, ...]) -> float | None:
+def get(result: dict[str, Any], path: tuple[str, ...]) -> float | None:
     value = result
     for key in path:
         if not isinstance(value, dict) or key not in value or value[key] is None:
@@ -55,20 +52,20 @@ def get(result: dict, path: tuple[str, ...]) -> float | None:
     return float(value) if isinstance(value, (int, float)) else None
 
 
-def fmt(values: list[float]) -> str:
-    values = [v for v in values if v is not None and math.isfinite(v)]
-    if not values:
+def fmt(values: list[float | None]) -> str:
+    measured = [v for v in values if v is not None and math.isfinite(v)]
+    if not measured:
         return "n/a"
-    mean = statistics.fmean(values)
+    mean = statistics.fmean(measured)
     digits = 4 if abs(mean) < 1 else 2
-    if len(values) == 1:
+    if len(measured) == 1:
         return f"{mean:.{digits}f}"
-    return f"{mean:.{digits}f} ± {statistics.stdev(values):.{digits}f}"
+    return f"{mean:.{digits}f} ± {statistics.stdev(measured):.{digits}f}"
 
 
 def main() -> None:
     folder = pathlib.Path(sys.argv[1])
-    grouped: dict[str, list[dict]] = defaultdict(list)
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for file in sorted(folder.glob("*.json")):
         if file.name.endswith("_trials.json"):
             continue

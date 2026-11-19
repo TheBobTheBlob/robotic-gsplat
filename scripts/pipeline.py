@@ -33,7 +33,7 @@ LOSS_START = ITERATIONS // 2  # photometric warm-up before the uncertainty term 
 RAMP = ITERATIONS // 5  # iterations over which the weight rises linearly to NEW_LOSS_WEIGHT
 NEW_LOSS_WEIGHT = 1.0  # effective strength is bounded by AUX_GRAD_RATIO
 AUX_GRAD_RATIO = 0.5  # auxiliary gradient norm <= 0.5 x photometric gradient norm, per parameter group
-VARIANCE_INFLATION = 1.0  # kappa for "information"; calibrate with scripts/calibrate_kappa.py
+VARIANCE_INFLATION = 1.0  # kappa for "information"; calibrate with `uv run calibrate-kappa`
 STEP_PERTURBATION = 5.0  # "step": initial pose error std in units of the finite difference step
 UNCERTAINTY_DOWNSCALE = 2  # evaluate the term at half resolution
 ANISOTROPY_WEIGHT = 0.0  # > 0 adds the scale ratio penalty (config E)
@@ -88,7 +88,8 @@ if GROUND_PLANE_FROM_TRAJECTORY:
 # 3. Training
 steps = localization.pixel_steps(gaussians, train_views)
 
-step_tuple = tuple(float(x) for x in steps)
+sx, sy, sz = (float(x) for x in steps)
+step_tuple = (sx, sy, sz)
 
 loss_terms: list[losses.LossTerm] = []
 aux_grad_ratio: float | None = None
@@ -101,8 +102,8 @@ elif LOSS == "information":
                 weight=NEW_LOSS_WEIGHT,
                 start=LOSS_START,
                 ramp=RAMP,
-                steps=step_tuple,  # type: ignore[arg-type]
-                reference_scale=step_tuple,  # type: ignore[arg-type]
+                steps=step_tuple,
+                reference_scale=step_tuple,
                 variance_inflation=VARIANCE_INFLATION,
                 downscale=UNCERTAINTY_DOWNSCALE,
             )
@@ -116,8 +117,8 @@ elif LOSS == "step":
                 weight=NEW_LOSS_WEIGHT,
                 start=LOSS_START,
                 ramp=RAMP,
-                steps=step_tuple,  # type: ignore[arg-type]
-                reference_scale=tuple(STEP_PERTURBATION * x for x in step_tuple),  # type: ignore[arg-type]
+                steps=step_tuple,
+                reference_scale=(STEP_PERTURBATION * sx, STEP_PERTURBATION * sy, STEP_PERTURBATION * sz),
                 downscale=UNCERTAINTY_DOWNSCALE,
                 seed=SEED,
             )
