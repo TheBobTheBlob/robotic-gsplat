@@ -32,6 +32,7 @@ extract-colmaps = "colmap:main"
 train-gaussians = "gaussian:train_gaussians"
 render-gaussians = "gaussian:render_gaussians"
 localize-gaussians = "gaussian:localize_gaussians"
+calibrate-kappa = "gaussian:calibrate_kappa"
 export-gaussians = "gaussian:export_gaussians"
 
 [build-system]
@@ -52,5 +53,5 @@ check_untyped_defs = true
 warn_unused_ignores = true
 
 [[tool.mypy.overrides]]
-module = ["gsplat.*", "scipy.spatial.*"]
+module = ["gsplat.*", "scipy.*"]
 ignore_missing_imports = true
