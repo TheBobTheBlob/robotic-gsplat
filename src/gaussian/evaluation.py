@@ -179,7 +179,7 @@ def summarize_trials(trials: list[LocalizationTrial]) -> dict[str, float]:
         "mean_iterations": float(np.mean([x.iterations for x in trials])),
     }
     if pred.size > 2 and np.all(np.isfinite(pred)):
-        from scipy.stats import spearmanr  # type: ignore[import-untyped]
+        from scipy.stats import spearmanr
 
         summary["spearman_pred_vs_actual"] = float(spearmanr(pred, actual).statistic)
     return summary
