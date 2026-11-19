@@ -1,5 +1,6 @@
 import dataclasses
 import json
+import os
 import pathlib
 import random
 import time
@@ -18,15 +19,18 @@ SOURCE_FOLDER = DATASET_FOLDER / "db" / DATASET
 COLMAP_EXPORT_FOLDER = DATASET_FOLDER / "local" / DATASET
 
 COLMAP_MODE: Literal["exhaustive", "sequential"] = "exhaustive"
-REGENERATE_COLMAP = True
+REGENERATE_COLMAP = os.getenv("REGENERATE_COLMAP", "1") == "1"
 
-ITERATIONS = 1_000
+# Run_study.py sets these per run; the defaults here are a single baseline run.
+ITERATIONS = int(os.getenv("ITERATIONS", "1000"))
 TEST_EVERY = 8
-SEED = 42
+SEED = int(os.getenv("SEED", "42"))
 
 # "photometric" is the baseline. Train it with this same script so that the data folder, iteration count
 # and seed match the run it is compared against.
-LOSS: Literal["photometric", "uncertainty", "information", "step"] = "photometric"
+LOSS = os.getenv("LOSS", "photometric")
+if LOSS not in ("photometric", "uncertainty", "information", "step"):
+    raise ValueError(f"Unknown loss {LOSS!r}")
 LOSS_WEIGHT = 0.1
 LOSS_START = ITERATIONS // 2  # photometric warm-up before the uncertainty term switches on
 
@@ -38,8 +42,8 @@ STEP_PERTURBATION = 5.0  # "step": initial pose error std in units of the finite
 UNCERTAINTY_DOWNSCALE = 2  # evaluate the term at half resolution
 ANISOTROPY_WEIGHT = 0.0  # > 0 adds the scale ratio penalty (config E)
 
-# Each loss gets its own folder, so one run never overwrites another's map.
-RUN_FOLDER = pathlib.Path("runs") / f"{DATASET}_{LOSS}"
+# Each loss and seed gets its own folder, so one run never overwrites another's map.
+RUN_FOLDER = pathlib.Path("runs") / f"{DATASET}_{LOSS}_seed{SEED}"
 
 # Set True for a vehicle on flat ground whose camera is pitched or rolled: the planar pose is then defined
 # in the plane the cameras move in. Leave False for a level camera, and for handheld data like playroom.
