@@ -6,7 +6,6 @@ import pathlib
 import random
 import time
 
-import numpy as np
 import torch
 
 import colmap
@@ -181,14 +180,9 @@ def calibrate_kappa() -> None:
         math.degrees(3 * float(steps[2])),
     )
     kappa = evaluation.calibrate_variance_inflation(trials)
-    nees = np.array([t.nees for t in trials if t.success and math.isfinite(t.nees)])
     report = {
         "kappa": kappa,
-        "num_trials": len(trials),
-        "num_successful": int(nees.size),
-        "nees_mean": float(nees.mean()) if nees.size else None,
-        "nees_median": float(np.median(nees)) if nees.size else None,
-        "nees_quantiles_10_50_90": np.quantile(nees, [0.1, 0.5, 0.9]).tolist() if nees.size else None,
+        **evaluation.summarize_trials(trials),
         "note": "chi-square(3): mean 3, median 2.37; kappa rescales the covariance so that mean NEES = 3",
     }
     output_file.write_text(json.dumps(report, indent=2))

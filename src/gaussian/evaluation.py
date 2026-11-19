@@ -155,7 +155,7 @@ def monte_carlo_localization(
     return trials
 
 
-def summarize_trials(trials: list[LocalizationTrial]) -> dict[str, float]:
+def summarize_trials(trials: list[LocalizationTrial]) -> dict[str, float | int | list[float]]:
     if not trials:
         return {}
     t = np.array([x.translation_error for x in trials])
@@ -164,8 +164,9 @@ def summarize_trials(trials: list[LocalizationTrial]) -> dict[str, float]:
     nees = np.array([x.nees for x in trials if x.success and math.isfinite(x.nees)])
     pred = np.array([math.hypot(x.predicted_std[0], x.predicted_std[1]) for x in trials if x.success])
     actual = np.array([x.translation_error for x in trials if x.success])
-    summary = {
+    summary: dict[str, float | int | list[float]] = {
         "trials": len(trials),
+        "num_successful": int(success.sum()),
         "success_rate": float(success.mean()),
         "converged_rate": float(np.mean([x.converged for x in trials])),
         "translation_rmse_success": float(np.sqrt(np.mean(t[success] ** 2))) if success.any() else math.nan,
@@ -174,6 +175,7 @@ def summarize_trials(trials: list[LocalizationTrial]) -> dict[str, float]:
         "rotation_median_deg": float(np.median(r)),
         "mean_nees_success": float(nees.mean()) if nees.size else math.nan,
         "median_nees_success": float(np.median(nees)) if nees.size else math.nan,
+        "nees_quantiles_10_50_90": np.quantile(nees, [0.1, 0.5, 0.9]).tolist() if nees.size else [],
         "frac_nees_within_95": float(np.mean(nees < 7.815)) if nees.size else math.nan,  # chi2(3) 95%
         "mean_seconds": float(np.mean([x.seconds for x in trials])),
         "mean_iterations": float(np.mean([x.iterations for x in trials])),
