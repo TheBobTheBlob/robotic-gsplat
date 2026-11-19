@@ -138,9 +138,10 @@ def localize_gaussians() -> None:
         gaussians, views, steps, args.starts, args.perturb_pixels, args.seed, variance_inflation=args.kappa
     )
     summary = localization.summarize(results)
+    summary_dict = {name: stats for name, stats in dataclasses.asdict(summary).items() if stats is not None}
 
-    output_file.write_text(json.dumps(results))
-    output_file.with_name(f"{output_file.stem}_summary.json").write_text(json.dumps(summary))
+    output_file.write_text(json.dumps([dataclasses.asdict(row) for row in results]))
+    output_file.with_name(f"{output_file.stem}_summary.json").write_text(json.dumps(summary_dict))
     print(localization.format_summary(summary))
 
 

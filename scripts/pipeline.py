@@ -193,8 +193,9 @@ results = localization.localize_views(
 )
 summary = localization.summarize(results)
 
-(RUN_FOLDER / f"localization_{LOCALIZE_SPLIT}.json").write_text(json.dumps(results))
-(RUN_FOLDER / f"localization_{LOCALIZE_SPLIT}_summary.json").write_text(json.dumps(summary, indent=2))
+summary_dict = {name: stats for name, stats in dataclasses.asdict(summary).items() if stats is not None}
+(RUN_FOLDER / f"localization_{LOCALIZE_SPLIT}.json").write_text(json.dumps([dataclasses.asdict(row) for row in results]))
+(RUN_FOLDER / f"localization_{LOCALIZE_SPLIT}_summary.json").write_text(json.dumps(summary_dict, indent=2))
 
 print(f"Localized {len(views)} views, {len(results)} runs")
 print(localization.format_summary(summary))
