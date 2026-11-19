@@ -1,6 +1,6 @@
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import torch
@@ -12,6 +12,25 @@ STALLED = "stalled"
 MAX_ITERATIONS = "max_iterations"
 DEGENERATE = "degenerate"
 
+# Relative condition number (after Jacobi scaling) above which the information matrix is treated as
+# numerically singular when a covariance is reported. float64 Cholesky stays accurate well beyond
+# this; the threshold means "pose direction not observable", not round-off.
+MAX_CONDITION = 1e10
+
+MAD_TO_STD = 1.4826  # consistency constant of the median absolute deviation for Gaussian data
+
+
+@dataclass
+class CovarianceDiagnostics:
+    """Numerical facts about one covariance evaluation. ``status`` is ``"ok"`` or a failure cause."""
+
+    status: str = "ok"
+    sigma2: float = math.nan
+    eigenvalues: list[float] = field(default_factory=list)  # of the Jacobi-scaled information matrix
+    condition: float = math.nan
+    nonfinite_jacobian: int = 0
+    num_residuals: int = 0
+
 
 @dataclass
 class PoseEstimate:
@@ -22,6 +41,7 @@ class PoseEstimate:
     converged: bool
     status: str = CONVERGED
     residual_rms: float = math.nan
+    diagnostics: CovarianceDiagnostics = field(default_factory=CovarianceDiagnostics)
 
 
 def pixel_steps(
@@ -117,6 +137,100 @@ def covariance(r: torch.Tensor, j: torch.Tensor) -> torch.Tensor:
     return (sum_squares(r) / (r.numel() - 3) * torch.linalg.inv(information)).to(j.dtype)
 
 
+def robust_scale(r: torch.Tensor, floor: float = 1.0 / 255.0) -> torch.Tensor:
+    """Robust residual standard deviation ``max(1.4826 * median|r - median r|, floor)``. Not differentiated."""
+    r = r.detach()
+    mad = (r - r.median()).abs().median()
+    return torch.clamp(MAD_TO_STD * mad, min=floor)
+
+
+def robust_weights(r: torch.Tensor, sigma: torch.Tensor, kind: str = "cauchy", c: float = 2.3849) -> torch.Tensor:
+    """IRLS weights ``w_i = psi(u_i) / u_i`` with ``u_i = r_i / sigma`` (Holland and Welsch, 1977).
+
+    ``cauchy``: ``1 / (1 + (u/c)^2)``, default c = 2.3849 (95% Gaussian efficiency).
+    ``huber``:  ``min(1, c/|u|)``, use c = 1.345 for 95% efficiency.
+    ``none``:   all ones (ordinary least squares).
+    Weights are treated as constants (detached), as in one IRLS step.
+    """
+    u = (r.detach() / sigma).abs()
+    if kind == "cauchy":
+        return 1.0 / (1.0 + (u / c) ** 2)
+    if kind == "huber":
+        return torch.clamp(c / u.clamp_min(1e-12), max=1.0)
+    if kind == "none":
+        return torch.ones_like(u)
+    raise ValueError(f"Unknown robust weighting {kind!r}")
+
+
+def information_matrix(j: torch.Tensor, weights: torch.Tensor | None = None) -> torch.Tensor:
+    """``J^T W J`` accumulated in float64 (3x3, symmetric by construction). Differentiable in ``j``."""
+    j64 = j.to(torch.float64)
+    weighted = j64 if weights is None else j64 * weights.to(torch.float64)[:, None]
+    info = weighted.T @ j64
+    return 0.5 * (info + info.T)
+
+
+def _jacobi_condition(information: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Eigenvalues and condition number of ``D^-1/2 A D^-1/2`` with ``D = diag(A)`` (unit invariant)."""
+    d = information.diagonal().clamp_min(1e-300).rsqrt()
+    scaled = information * d[:, None] * d[None, :]
+    eig = torch.linalg.eigvalsh(scaled)
+    return eig, eig[-1] / eig[0].clamp_min(1e-300)
+
+
+def covariance_with_diagnostics(
+    r: torch.Tensor,
+    j: torch.Tensor,
+    weights: torch.Tensor | None = None,
+    variance_inflation: float = 1.0,
+    max_condition: float = MAX_CONDITION,
+) -> tuple[torch.Tensor, CovarianceDiagnostics]:
+    """Laplace (Gauss-Newton) pose covariance ``kappa * sigma2 * (J^T W J)^-1`` with diagnostics.
+
+    ``sigma2 = r^T W r / (N - 3)`` and ``kappa`` (``variance_inflation``) accounts for residual
+    correlation (kappa = 1 assumes independent residuals; calibrate with scripts/calibrate_kappa.py).
+    Differs from ``covariance`` in three ways: a unit invariant (Jacobi scaled) conditioning test
+    replaces ``matrix_rank``, a Cholesky solve replaces ``inv``, and the failure cause is returned in
+    ``diagnostics.status`` instead of being discarded. On failure an ``inf`` matrix is returned.
+    """
+    diag = CovarianceDiagnostics(num_residuals=int(r.numel()))
+    inf = torch.full((3, 3), math.inf, device=j.device, dtype=j.dtype)
+
+    nonfinite = int((~torch.isfinite(j)).sum())
+    diag.nonfinite_jacobian = nonfinite
+    if nonfinite or not bool(torch.isfinite(r).all()):
+        diag.status = "non_finite_input"
+        return inf, diag
+
+    r64 = r.to(torch.float64)
+    w64 = None if weights is None else weights.to(torch.float64)
+    sse = (r64 * r64).sum() if w64 is None else (w64 * r64 * r64).sum()
+    sigma2 = sse / max(r.numel() - 3, 1)
+    diag.sigma2 = float(sigma2.detach())
+
+    information = information_matrix(j, weights)
+    if bool((information.diagonal() <= 0).any()):
+        diag.status = "zero_information_direction"
+        return inf, diag
+
+    eig, cond = _jacobi_condition(information)
+    diag.eigenvalues = [float(v) for v in eig]
+    diag.condition = float(cond)
+    if not bool(cond < max_condition):
+        diag.status = "ill_conditioned"
+        return inf, diag
+
+    chol, info_code = torch.linalg.cholesky_ex(information)
+    if int(info_code) != 0:
+        diag.status = f"cholesky_failed_at_{int(info_code)}"
+        return inf, diag
+
+    eye = torch.eye(3, dtype=torch.float64, device=j.device)
+    inverse = torch.cholesky_solve(eye, chol)
+    cov = variance_inflation * sigma2 * 0.5 * (inverse + inverse.T)
+    return cov.to(j.dtype), diag
+
+
 def refine(
     gaussians: gaussian.Gaussian,
     view: dataset.View,
@@ -190,6 +304,7 @@ def estimate_pose(
     steps: torch.Tensor,
     downscale_levels: tuple[int, ...] = (4, 2, 1),
     max_iterations: int = 20,
+    variance_inflation: float = 1.0,
 ) -> PoseEstimate:
     if offset.is_cuda:
         torch.cuda.synchronize()
@@ -212,7 +327,7 @@ def estimate_pose(
     seconds = time.perf_counter() - start
 
     assert r is not None and j is not None
-    pose_covariance = covariance(r, j)
+    pose_covariance, diagnostics = covariance_with_diagnostics(r, j, variance_inflation=variance_inflation)
     finite = bool(torch.isfinite(pose_covariance).all())
     return PoseEstimate(
         offset=offset,
@@ -222,7 +337,22 @@ def estimate_pose(
         converged=status == CONVERGED and finite,
         status=status if finite else DEGENERATE,
         residual_rms=math.sqrt(sum_squares(r).item() / r.numel()),
+        diagnostics=diagnostics,
     )
+
+
+def pose_information(
+    gaussians: gaussian.Gaussian, view: dataset.View, steps: torch.Tensor, downscale: int = 1
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Residuals ``r`` [N] and finite difference Jacobian ``J`` [N, 3] at the view's reference pose.
+
+    Both stay attached to the autograd graph of the Gaussian parameters (7 renders).
+    """
+    view = dataset.downscale(view, downscale)
+    zero = torch.zeros(3, device=view.viewmat.device, dtype=view.viewmat.dtype)
+    r = residuals(gaussians, view.viewmat, view)
+    j = jacobian(gaussians, view.viewmat, zero, view, steps * downscale)
+    return r, j
 
 
 def pose_uncertainty(
@@ -242,6 +372,7 @@ def localize_views(
     starts: int = 3,
     perturb_pixels: float = 10.0,
     seed: int = 0,
+    variance_inflation: float = 1.0,
 ) -> list[dict[str, Any]]:
     generator = torch.Generator().manual_seed(seed)
     rows: list[dict[str, Any]] = []
@@ -253,7 +384,7 @@ def localize_views(
             else:
                 start = perturb_pixels * steps * (2 * torch.rand(3, generator=generator) - 1).to(steps)
 
-            estimate = estimate_pose(gaussians, view, start, steps)
+            estimate = estimate_pose(gaussians, view, start, steps, variance_inflation=variance_inflation)
             variance = estimate.covariance[:2, :2].trace().item()
             rows.append(
                 {
@@ -271,6 +402,7 @@ def localize_views(
                     "converged": estimate.converged,
                     "status": estimate.status,
                     "residual_rms": estimate.residual_rms,
+                    "covariance_status": estimate.diagnostics.status,
                 }
             )
 

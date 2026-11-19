@@ -24,8 +24,12 @@ dependencies = [
 [dependency-groups]
 dev = [
     "mypy>=2.4.1",
+    "pytest>=8.0",
     "ruff>=0.17.4",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [project.scripts]
 extract-colmaps = "colmap:main"
@@ -52,5 +56,5 @@ check_untyped_defs = true
 warn_unused_ignores = true
 
 [[tool.mypy.overrides]]
-module = ["gsplat.*", "scipy.spatial.*"]
+module = ["gsplat.*", "scipy.spatial.*", "scipy.stats.*"]
 ignore_missing_imports = true

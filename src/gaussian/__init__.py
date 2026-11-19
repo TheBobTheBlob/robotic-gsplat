@@ -9,9 +9,9 @@ import torch
 
 import colmap
 
-from . import dataset, gaussian, localization, losses, renderer, trainer
+from . import dataset, experiments, gaussian, localization, losses, renderer, trainer
 
-__all__ = ["dataset", "gaussian", "localization", "losses", "renderer", "trainer"]
+__all__ = ["dataset", "experiments", "gaussian", "localization", "losses", "renderer", "trainer"]
 
 
 def train_gaussians() -> None:
@@ -26,6 +26,18 @@ def train_gaussians() -> None:
         help="hold out every n-th view for testing; 0 trains on all views (default: 8)",
     )
     parser.add_argument("--seed", type=int, default=42, help="random seed (default: 42)")
+    parser.add_argument(
+        "--config",
+        choices=experiments.CONFIG_NAMES,
+        default="A",
+        help="training configuration: A photometric only (default), B existing uncertainty loss, "
+        "D bounded information loss, E D plus anisotropy penalty, F bias aware step loss "
+        "(see gaussian/experiments.py)",
+    )
+    parser.add_argument("--kappa", type=float, default=1.0, help="variance inflation for configs C to E (default: 1)")
+    parser.add_argument(
+        "--uncertainty-downscale", type=int, default=1, help="image downscale for the uncertainty term (default: 1)"
+    )
     args = parser.parse_args()
 
     args.output_folder.mkdir(parents=True, exist_ok=True)
@@ -37,7 +49,19 @@ def train_gaussians() -> None:
     gaussians = gaussian.Gaussian.from_reconstruction(reconstruction).to(gaussian.DEVICE)
     train_views, test_views = dataset.load_split(reconstruction, args.data_folder, args.test_every, gaussian.DEVICE)
 
-    model_trainer = trainer.Trainer(gaussians=gaussians, views=train_views)
+    steps = localization.pixel_steps(gaussians, train_views)
+    step_tuple = tuple(float(x) for x in steps)
+    settings = experiments.ExperimentSettings(
+        iterations=args.iterations,
+        steps=step_tuple,  # type: ignore[arg-type]
+        kappa=args.kappa,
+        downscale=args.uncertainty_downscale,
+        step_scale=tuple(5.0 * x for x in step_tuple),  # type: ignore[arg-type]
+    )
+    loss_terms, aux_grad_ratio = experiments.build_loss_terms(args.config, settings, gaussian.DEVICE)
+    model_trainer = trainer.Trainer(
+        gaussians=gaussians, views=train_views, loss_terms=loss_terms, aux_grad_ratio=aux_grad_ratio
+    )
     rng = random.Random(args.seed)
     view_order = list(range(len(train_views)))
     history: list[trainer.TrainerStep] = []
@@ -50,11 +74,12 @@ def train_gaussians() -> None:
         history.append(model_trainer.step(train_views[view_order[step % len(view_order)]]))
 
     training_seconds = time.perf_counter() - start
-    metrics: dict[str, float | None] = {
+    metrics: dict[str, float | None | dict[str, int]] = {
         "train_psnr": model_trainer.evaluate(train_views),
         "test_psnr": model_trainer.evaluate(test_views) if test_views else None,
         "num_gaussians": float(len(gaussians)),
         "training_seconds": training_seconds,
+        "uncertainty_failures": {k: v for t in loss_terms for k, v in getattr(t, "failures", {}).items()},
     }
 
     gaussians.save(args.output_folder / "gaussians.pt")
@@ -111,6 +136,9 @@ def localize_gaussians() -> None:
         "--perturb-pixels", type=float, default=10.0, help="size of the start perturbation in pixels (default: 10)"
     )
     parser.add_argument("--seed", type=int, default=0, help="seed for the perturbed starts (default: 0)")
+    parser.add_argument(
+        "--kappa", type=float, default=1.0, help="variance inflation for reported covariances (default: 1)"
+    )
     args = parser.parse_args()
 
     config = json.loads((args.run_folder / "config.json").read_text())
@@ -130,7 +158,9 @@ def localize_gaussians() -> None:
     # untimed warm-up: one-time CUDA setup
     localization.estimate_pose(gaussians, views[0], torch.zeros(3, device=gaussian.DEVICE), steps)
 
-    results = localization.localize_views(gaussians, views, steps, args.starts, args.perturb_pixels, args.seed)
+    results = localization.localize_views(
+        gaussians, views, steps, args.starts, args.perturb_pixels, args.seed, variance_inflation=args.kappa
+    )
     summary = localization.summarize(results)
 
     output_file.write_text(json.dumps(results))

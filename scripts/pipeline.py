@@ -26,9 +26,21 @@ SEED = 42
 
 # "photometric" is the baseline. Train it with this same script so that the data folder, iteration count
 # and seed match the run it is compared against.
-LOSS: Literal["photometric", "uncertainty"] = "photometric"
+# "uncertainty" is the existing log(tr Sigma) loss. "information" is the bounded information loss
+# (config D) and "step" the bias aware one step localization loss (config F); both use a warm-up,
+# a linear ramp and gradient balancing, and were the variants tested in the synthetic study.
+LOSS: Literal["photometric", "uncertainty", "information", "step"] = "photometric"
 LOSS_WEIGHT = 0.1
 LOSS_START = ITERATIONS // 2  # photometric warm-up before the uncertainty term switches on
+
+# Settings for "information" and "step"
+RAMP = ITERATIONS // 5  # iterations over which the weight rises linearly to NEW_LOSS_WEIGHT
+NEW_LOSS_WEIGHT = 1.0  # effective strength is bounded by AUX_GRAD_RATIO
+AUX_GRAD_RATIO = 0.5  # auxiliary gradient norm <= 0.5 x photometric gradient norm, per parameter group
+VARIANCE_INFLATION = 1.0  # kappa for "information"; calibrate with scripts/calibrate_kappa.py
+STEP_PERTURBATION = 5.0  # "step": initial pose error std in units of the finite difference step
+UNCERTAINTY_DOWNSCALE = 2  # evaluate the term at half resolution
+ANISOTROPY_WEIGHT = 0.0  # > 0 adds the scale ratio penalty (config E)
 
 # Each loss gets its own folder, so one run never overwrites another's map.
 RUN_FOLDER = pathlib.Path("runs") / f"{DATASET}_{LOSS}"
@@ -61,6 +73,13 @@ config = {
     "loss": LOSS,
     "loss_weight": LOSS_WEIGHT,
     "loss_start": LOSS_START,
+    "ramp": RAMP,
+    "new_loss_weight": NEW_LOSS_WEIGHT,
+    "aux_grad_ratio": AUX_GRAD_RATIO,
+    "variance_inflation": VARIANCE_INFLATION,
+    "step_perturbation": STEP_PERTURBATION,
+    "uncertainty_downscale": UNCERTAINTY_DOWNSCALE,
+    "anisotropy_weight": ANISOTROPY_WEIGHT,
 }
 (RUN_FOLDER / "config.json").write_text(json.dumps(config))
 
@@ -73,11 +92,48 @@ if GROUND_PLANE_FROM_TRAJECTORY:
 # 3. Training
 steps = localization.pixel_steps(gaussians, train_views)
 
+step_tuple = tuple(float(x) for x in steps)
+
 loss_terms: list[losses.LossTerm] = []
+aux_grad_ratio: float | None = None
 if LOSS == "uncertainty":
     loss_terms.append(losses.uncertainty_loss(weight=LOSS_WEIGHT, start=LOSS_START, steps=steps))
+elif LOSS == "information":
+    loss_terms.append(
+        losses.pose_information_loss(
+            losses.UncertaintyConfig(
+                weight=NEW_LOSS_WEIGHT,
+                start=LOSS_START,
+                ramp=RAMP,
+                steps=step_tuple,  # type: ignore[arg-type]
+                reference_scale=step_tuple,  # type: ignore[arg-type]
+                variance_inflation=VARIANCE_INFLATION,
+                downscale=UNCERTAINTY_DOWNSCALE,
+            )
+        )
+    )
+    aux_grad_ratio = AUX_GRAD_RATIO
+elif LOSS == "step":
+    loss_terms.append(
+        losses.LocalizationStepLoss(
+            losses.StepLossConfig(
+                weight=NEW_LOSS_WEIGHT,
+                start=LOSS_START,
+                ramp=RAMP,
+                steps=step_tuple,  # type: ignore[arg-type]
+                reference_scale=tuple(STEP_PERTURBATION * x for x in step_tuple),  # type: ignore[arg-type]
+                downscale=UNCERTAINTY_DOWNSCALE,
+                seed=SEED,
+            )
+        )
+    )
+    aux_grad_ratio = AUX_GRAD_RATIO
+if ANISOTROPY_WEIGHT > 0:
+    loss_terms.append(losses.anisotropy_loss(ANISOTROPY_WEIGHT))
 
-model_trainer = trainer.Trainer(gaussians=gaussians, views=train_views, loss_terms=loss_terms)
+model_trainer = trainer.Trainer(
+    gaussians=gaussians, views=train_views, loss_terms=loss_terms, aux_grad_ratio=aux_grad_ratio
+)
 
 rng = random.Random(SEED)
 view_order = list(range(len(train_views)))
@@ -131,7 +187,9 @@ views = {"train": train_views, "test": test_views, "all": train_views + test_vie
 
 localization.estimate_pose(gaussians, views[0], torch.zeros(3, device=gaussian.DEVICE), steps)
 
-results = localization.localize_views(gaussians, views, steps, LOCALIZE_STARTS, PERTURB_PIXELS, SEED)
+results = localization.localize_views(
+    gaussians, views, steps, LOCALIZE_STARTS, PERTURB_PIXELS, SEED, variance_inflation=VARIANCE_INFLATION
+)
 summary = localization.summarize(results)
 
 (RUN_FOLDER / f"localization_{LOCALIZE_SPLIT}.json").write_text(json.dumps(results))
