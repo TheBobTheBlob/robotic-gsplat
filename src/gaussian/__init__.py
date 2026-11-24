@@ -1,6 +1,7 @@
 import argparse
 import dataclasses
 import json
+import math
 import pathlib
 import random
 import time
@@ -9,9 +10,9 @@ import torch
 
 import colmap
 
-from . import dataset, gaussian, localization, losses, renderer, trainer
+from . import dataset, evaluation, gaussian, localization, losses, renderer, trainer
 
-__all__ = ["dataset", "gaussian", "localization", "losses", "renderer", "trainer"]
+__all__ = ["dataset", "evaluation", "gaussian", "localization", "losses", "renderer", "trainer"]
 
 
 def train_gaussians() -> None:
@@ -111,6 +112,9 @@ def localize_gaussians() -> None:
         "--perturb-pixels", type=float, default=10.0, help="size of the start perturbation in pixels (default: 10)"
     )
     parser.add_argument("--seed", type=int, default=0, help="seed for the perturbed starts (default: 0)")
+    parser.add_argument(
+        "--kappa", type=float, default=1.0, help="variance inflation for reported covariances (default: 1)"
+    )
     args = parser.parse_args()
 
     config = json.loads((args.run_folder / "config.json").read_text())
@@ -130,12 +134,60 @@ def localize_gaussians() -> None:
     # untimed warm-up: one-time CUDA setup
     localization.estimate_pose(gaussians, views[0], torch.zeros(3, device=gaussian.DEVICE), steps)
 
-    results = localization.localize_views(gaussians, views, steps, args.starts, args.perturb_pixels, args.seed)
+    results = localization.localize_views(
+        gaussians, views, steps, args.starts, args.perturb_pixels, args.seed, variance_inflation=args.kappa
+    )
     summary = localization.summarize(results)
+    summary_dict = {name: stats for name, stats in dataclasses.asdict(summary).items() if stats is not None}
 
-    output_file.write_text(json.dumps(results))
-    output_file.with_name(f"{output_file.stem}_summary.json").write_text(json.dumps(summary))
+    output_file.write_text(json.dumps([dataclasses.asdict(row) for row in results]))
+    output_file.with_name(f"{output_file.stem}_summary.json").write_text(json.dumps(summary_dict))
     print(localization.format_summary(summary))
+
+
+def calibrate_kappa() -> None:
+    parser = argparse.ArgumentParser(description="Calibrate the variance inflation factor kappa of a trained run.")
+    parser.add_argument("run_folder", type=pathlib.Path, help="run folder written by train-gaussians")
+    parser.add_argument("--trials", type=int, default=10, help="perturbed starts per view (default: 10)")
+    parser.add_argument("--max-views", type=int, default=20, help="use at most this many training views (default: 20)")
+    parser.add_argument("--fd-step", type=float, default=1e-3, help="finite difference step (default: 1e-3)")
+    parser.add_argument(
+        "--perturbation", type=float, default=5.0, help="initial error std in finite difference step units (default: 5)"
+    )
+    parser.add_argument(
+        "--output", type=pathlib.Path, default=None, help="results file (default: RUN_FOLDER/kappa.json)"
+    )
+    args = parser.parse_args()
+
+    config = json.loads((args.run_folder / "config.json").read_text())
+    data_folder = pathlib.Path(config["data_folder"])
+    output_file = args.output or args.run_folder / "kappa.json"
+
+    reconstruction = colmap.load(colmap.find(data_folder))
+    train_views, _ = dataset.load_split(reconstruction, data_folder, config["test_every"], gaussian.DEVICE)
+    gaussians = gaussian.Gaussian.load(args.run_folder / "gaussians.pt").to(gaussian.DEVICE)
+
+    scale = trainer.compute_scene_scale(train_views)
+    steps = torch.tensor([args.fd_step * scale, args.fd_step * scale, args.fd_step], device=gaussian.DEVICE)
+    views = train_views[:: max(1, len(train_views) // args.max_views)]
+    trials = evaluation.monte_carlo_localization(
+        gaussians,
+        views,
+        steps,
+        tuple(args.perturbation * float(s) for s in steps.cpu()),
+        args.trials,
+        0,
+        3 * float(steps[0]),
+        math.degrees(3 * float(steps[2])),
+    )
+    kappa = evaluation.calibrate_variance_inflation(trials)
+    report = {
+        "kappa": kappa,
+        **evaluation.summarize_trials(trials),
+        "note": "chi-square(3): mean 3, median 2.37; kappa rescales the covariance so that mean NEES = 3",
+    }
+    output_file.write_text(json.dumps(report, indent=2))
+    print(json.dumps(report, indent=2))
 
 
 def export_gaussians() -> None:

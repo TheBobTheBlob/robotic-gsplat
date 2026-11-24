@@ -1,16 +1,6 @@
-"""At the same Gaussian count, which way of choosing the Gaussians to keep localizes best?
-
-    uv run python scripts/prune_compare.py runs/playroom_photometric
-
-Takes a trained run and, for each budget, prunes it four ways, fine-tunes each pruned map for a few hundred
-photometric steps with the count frozen, and localizes the held-out views from the same perturbed starts.
-
-  opacity  keep the most opaque Gaussians (the baseline budget_sweep.py used)
-  visual   keep the Gaussians that contribute most to the rendered training images (total blending weight)
-  pose     keep the Gaussians whose removal would lose the most pose information, estimated to first order
-           from the information matrix J^T J of each training view
-  both     the average of the visual and pose rankings
-"""
+# For each budget, prune a trained run four ways (opacity, visual, pose, both), fine-tune each pruned map
+# with the count frozen, and compare localization on the held-out views from the same perturbed starts.
+#   uv run python scripts/compare_prune.py runs/playroom_photometric
 
 import argparse
 import json
@@ -26,11 +16,6 @@ METHODS = ("opacity", "visual", "pose", "both")
 
 
 def visual_scores(gaussians: gaussian.Gaussian, views: list[dataset.View], downscale: int = 2) -> torch.Tensor:
-    """Total blending weight of each Gaussian over the views: how much of the images it paints.
-
-    A rendered pixel is sum_i weight_i * color_i, so the gradient of the summed image with respect to a
-    Gaussian's color is exactly the sum of its blending weights over all pixels.
-    """
     scores = torch.zeros(len(gaussians), device=gaussians.means.device)
     for view in views:
         gaussians.zero_grad()
@@ -46,12 +31,6 @@ def visual_scores(gaussians: gaussian.Gaussian, views: list[dataset.View], downs
 def pose_scores(
     gaussians: gaussian.Gaussian, views: list[dataset.View], steps: torch.Tensor, downscale: int = 4
 ) -> torch.Tensor:
-    """First-order estimate of the pose information lost by removing each Gaussian, summed over the views.
-
-    For each view, S = -log trace(translation block of (J^T J)^-1) measures how sharply the image pins down
-    the camera's position. Removing Gaussian i changes S by about -opacity_i * dS/d(opacity_i). The gradient
-    arrives on the opacity logit, hence the division by (1 - opacity).
-    """
     scores = torch.zeros(len(gaussians), device=gaussians.means.device)
     zero = torch.zeros(3, device=steps.device)
     for view in views:
@@ -71,7 +50,6 @@ def pose_scores(
 
 
 def ranks(scores: torch.Tensor) -> torch.Tensor:
-    """0 for the lowest score up to 1 for the highest."""
     return scores.argsort().argsort().float() / max(1, len(scores) - 1)
 
 
@@ -81,7 +59,6 @@ def keep_top(gaussians: gaussian.Gaussian, scores: torch.Tensor, count: int) -> 
 
 
 def finetune(gaussians: gaussian.Gaussian, views: list[dataset.View], iterations: int, seed: int) -> None:
-    """Photometric training with the Gaussian count frozen."""
     if iterations <= 0:
         return
     model_trainer = trainer.Trainer(gaussians=gaussians, views=views)
@@ -102,8 +79,10 @@ def evaluate(
     seed: int,
 ) -> dict[str, float]:
     generator = torch.Generator().manual_seed(seed)
-    errors, seconds = [], []
-    localization.estimate_pose(gaussians, views[0], torch.zeros_like(steps), steps, downscale_levels=levels)  # warm-up
+    errors: list[float] = []
+    seconds: list[float] = []
+    # untimed warm-up: one-time CUDA setup
+    localization.estimate_pose(gaussians, views[0], torch.zeros_like(steps), steps, downscale_levels=levels)
     for view in views:
         for _ in range(starts):
             start = perturb_pixels * steps * (2 * torch.rand(3, generator=generator) - 1).to(steps)
@@ -154,7 +133,7 @@ def main() -> None:
         "both": ranks(visual) + ranks(pose),
     }
 
-    rows = []
+    rows: list[dict[str, float | str]] = []
     header = f"{'method':>8} {'kept':>5} {'Gaussians':>10} | {'test PSNR':>9} | {'error median':>12} {'p75':>8} | {'seconds':>7}"
     print(header)
     result = evaluate(full, views, steps, levels, args.starts, args.perturb_pixels, args.seed)

@@ -31,21 +31,74 @@ You can download 4 datasets full of images from the original [3D Gaussian Splatt
 
 All commands are run with `uv run <command>`. Add `--help` to any command for the full list of options.
 
-### `extract-colmaps IMAGE_FOLDER OUTPUT_FOLDER`
+| Command | Purpose |
+| --- | --- |
+| [`extract-colmaps`](#extract-colmaps) | Build a COLMAP reconstruction |
+| [`train-gaussians`](#train-gaussians) | Train a 3D Gaussian Splatting map |
+| [`render-gaussians`](#render-gaussians) | Render map viewpoints |
+| [`localize-gaussians`](#localize-gaussians) | Estimate camera poses |
+| [`calibrate-kappa`](#calibrate-kappa) | Calibrate covariance inflation |
+| [`export-gaussians`](#export-gaussians) | Export a map as a `.ply` file |
+
+### `extract-colmaps`
+
+**Usage**
+
+```console
+uv run extract-colmaps IMAGE_FOLDER OUTPUT_FOLDER
+```
 
 Builds an undistorted COLMAP reconstruction from a folder of photos. `OUTPUT_FOLDER` can be passed straight to `train-gaussians`; COLMAP's working files are kept in `OUTPUT_FOLDER/colmap/`.
 
-### `train-gaussians DATA_FOLDER RUN_FOLDER`
+### `train-gaussians`
 
-Trains a photometric 3DGS map (5000 steps by default). `DATA_FOLDER` must contain `images/` and either `sparse/0/` or `sparse/`. Every 8th photo is held out for testing (`--test-every`). Results are written to `RUN_FOLDER`: `gaussians.pt` (the map), `metrics.json` (train and test PSNR), `history.json` (per-step values) and `config.json`.
+**Usage**
 
-### `render-gaussians RUN_FOLDER`
+```console
+uv run train-gaussians DATA_FOLDER RUN_FOLDER
+```
 
-Renders a trained run from its photos' viewpoints into `RUN_FOLDER/renders/SPLIT/`. It rebuilds the train/test split from the run's `config.json`, so `--split test` (the default) always means photos the map never trained on.
+Trains a photometric 3DGS map (5000 steps by default). `DATA_FOLDER` must contain `images/` and either `sparse/0/` or `sparse/`. Every 8th photo is held out for testing (`--test-every`). Results are written to `RUN_FOLDER`: `gaussians.pt`, `metrics.json`, `history.json`, and `config.json`.
 
-### `localize-gaussians RUN_FOLDER`
+### `render-gaussians`
+
+**Usage**
+
+```console
+uv run render-gaussians RUN_FOLDER
+```
+
+Renders a trained run from its photos' viewpoints into `RUN_FOLDER/renders/SPLIT/`. It rebuilds the train/test split from the run's `config.json`; `--split test` (the default) renders photos the map never trained on.
+
+### `localize-gaussians`
+
+**Usage**
+
+```console
+uv run localize-gaussians RUN_FOLDER
+```
 
 Estimates the camera pose for each photo in a trained run. It localizes the test split by default and writes results to `RUN_FOLDER/localization_test.json`. Use `--split train` or `--split all` to select another split, `--limit` to cap the number of photos, or `--output` to choose a different results file.
+
+### `calibrate-kappa`
+
+**Usage**
+
+```console
+uv run calibrate-kappa RUN_FOLDER
+```
+
+Calibrates the covariance inflation factor for localization using perturbed training views. It writes the calibration report to `RUN_FOLDER/kappa.json` by default. Use `--trials`, `--max-views`, `--fd-step`, and `--perturbation` to control the calibration, or `--output` to choose a different results file.
+
+### `export-gaussians`
+
+**Usage**
+
+```console
+uv run export-gaussians RUN_FOLDER
+```
+
+Exports a trained run's map to `RUN_FOLDER/gaussians.ply` by default. Use `--output` to choose a different `.ply` file.
 
 ## Typical workflow
 
@@ -53,6 +106,7 @@ Estimates the camera pose for each photo in a trained run. It localizes the test
 uv run train-gaussians datasets/db/playroom runs/playroom
 uv run render-gaussians runs/playroom
 uv run localize-gaussians runs/playroom
+uv run calibrate-kappa runs/playroom
 ```
 
 For your own photos, reconstruct them first and train on the output folder:
