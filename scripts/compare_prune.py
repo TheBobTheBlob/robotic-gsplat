@@ -1,4 +1,4 @@
-# For each budget, prune a trained run four ways (opacity, visual, pose, both), fine-tune each pruned map
+# For each budget, prune a trained run six ways (opacity, visual, pose, both, pup, pup_pose), fine-tune each pruned map
 # with the count frozen, and compare localization on the held-out views from the same perturbed starts.
 #   uv run python scripts/compare_prune.py runs/playroom_photometric
 
@@ -12,7 +12,7 @@ import torch
 import colmap
 from gaussian import dataset, gaussian, localization, renderer, trainer
 
-METHODS = ("opacity", "visual", "pose", "both")
+METHODS = ("opacity", "visual", "pose", "both", "pup", "pup_pose")
 
 
 def visual_scores(gaussians: gaussian.Gaussian, views: list[dataset.View], downscale: int = 2) -> torch.Tensor:
@@ -47,6 +47,87 @@ def pose_scores(
             scores += (grad.detach() / (1 - gaussians.opacities.detach()).clamp_min(1e-4)).nan_to_num()
     gaussians.zero_grad()
     return scores
+
+
+def pup_scores(
+    gaussians: gaussian.Gaussian, views: list[dataset.View], downscale: int = 4, probes: int = 32, seed: int = 0
+) -> torch.Tensor:
+    # PUP 3D-GS sensitivity (Hanson et al., CVPR 2025, Eqs. 8-10): U_i = log det H_i, where H_i is the 6x6 Fisher
+    # block sum_pixels grad_{x_i,s_i} I_p grad_{x_i,s_i} I_p^T over the training views. x_i is the mean and s_i the
+    # raw (log) scale, as in the original 3D-GS code. Rendering at 1/downscale resolution gives PUP's patch-wise
+    # approximation (they use 4x4 patches). Instead of one backward pass per pixel, H_i is estimated with
+    # Rademacher probes: for v with independent +-1 entries, E[(J_i^T v)(J_i^T v)^T] = J_i^T J_i.
+    means, log_scales = gaussians.params["means"], gaussians.params["scales"]
+    fisher = torch.zeros(len(gaussians), 6, 6, device=means.device, dtype=torch.float64)  # float32 underflows
+    generator = torch.Generator(device=means.device).manual_seed(seed)
+    for view in views:
+        renders, _alphas, _info = renderer.render_view(gaussians, dataset.downscale(view, downscale))
+        for probe in range(probes):
+            signs = torch.randint(0, 2, renders.shape, generator=generator, device=renders.device) * 2.0 - 1.0
+            grad_means, grad_scales = torch.autograd.grad(
+                (renders * signs).sum(), [means, log_scales], retain_graph=probe < probes - 1
+            )
+            g = torch.cat([grad_means, grad_scales], dim=1).nan_to_num().double()
+            fisher += g[:, :, None] * g[:, None, :]
+    fisher /= probes
+    sign, logdet = torch.linalg.slogdet(fisher)
+    return torch.where(sign > 0, logdet, torch.full_like(logdet, -torch.inf)).float()
+
+
+def all_scores(gaussians: gaussian.Gaussian, train_views: list[dataset.View], steps: torch.Tensor) -> dict[str, torch.Tensor]:
+    visual = visual_scores(gaussians, train_views)
+    pose = pose_scores(gaussians, train_views, steps)
+    pup = pup_scores(gaussians, train_views)
+    return {
+        "opacity": gaussians.opacities.detach(),
+        "visual": visual,
+        "pose": pose,
+        "both": ranks(visual) + ranks(pose),
+        "pup": pup,
+        "pup_pose": ranks(pup) + ranks(pose),
+    }
+
+
+def method_scores(
+    method: str, gaussians: gaussian.Gaussian, train_views: list[dataset.View], steps: torch.Tensor
+) -> torch.Tensor:
+    if method == "opacity":
+        return gaussians.opacities.detach()
+    if method == "visual":
+        return visual_scores(gaussians, train_views)
+    if method == "pose":
+        return pose_scores(gaussians, train_views, steps)
+    if method == "pup":
+        return pup_scores(gaussians, train_views)
+    if method == "both":
+        return ranks(visual_scores(gaussians, train_views)) + ranks(pose_scores(gaussians, train_views, steps))
+    if method == "pup_pose":
+        return ranks(pup_scores(gaussians, train_views)) + ranks(pose_scores(gaussians, train_views, steps))
+    raise ValueError(f"unknown method {method!r}")
+
+
+def prune(
+    full: gaussian.Gaussian,
+    method: str,
+    fraction: float,
+    train_views: list[dataset.View],
+    steps: torch.Tensor,
+    finetune_steps: int,
+    rounds: int,
+    seed: int,
+    first_scores: torch.Tensor,
+) -> gaussian.Gaussian:
+    # Iterative pruning as in PUP 3D-GS: each round halves the map, the first round keeps 2^(rounds-1) x the budget,
+    # so 2 rounds to 10% = prune 80%, fine-tune, rescore, prune 50%, fine-tune. rounds=1 is one-shot pruning.
+    pruned, scores = full, first_scores
+    for round_index in range(rounds):
+        if round_index > 0:
+            scores = method_scores(method, pruned, train_views, steps)
+        count = max(1, round(fraction * 2 ** (rounds - 1 - round_index) * len(full)))
+        torch.manual_seed(seed)
+        pruned = keep_top(pruned, scores, min(count, len(pruned)))
+        finetune(pruned, train_views, finetune_steps, seed + round_index)
+    return pruned
 
 
 def ranks(scores: torch.Tensor) -> torch.Tensor:
@@ -112,6 +193,8 @@ def main() -> None:
     parser.add_argument("--perturb-pixels", type=float, default=10.0, help="start perturbation in pixels (default: 10)")
     parser.add_argument("--limit", type=int, default=None, help="use at most this many test views")
     parser.add_argument("--seed", type=int, default=0, help="seed for fine-tuning and starts (default: 0)")
+    parser.add_argument("--rounds", type=int, default=1, help="pruning rounds, each halving the map (default: 1)")
+    parser.add_argument("--tag", default="", help="suffix for the output file, e.g. pup_protocol")
     args = parser.parse_args()
 
     config = json.loads((args.run_folder / "config.json").read_text())
@@ -124,14 +207,7 @@ def main() -> None:
     views = test_views[: args.limit]
     steps = localization.pixel_steps(full, train_views)
 
-    visual = visual_scores(full, train_views)
-    pose = pose_scores(full, train_views, steps)
-    scores = {
-        "opacity": full.opacities.detach(),
-        "visual": visual,
-        "pose": pose,
-        "both": ranks(visual) + ranks(pose),
-    }
+    scores = all_scores(full, train_views, steps)
 
     rows: list[dict[str, float | str]] = []
     header = f"{'method':>8} {'kept':>5} {'Gaussians':>10} | {'test PSNR':>9} | {'error median':>12} {'p75':>8} | {'seconds':>7}"
@@ -145,16 +221,16 @@ def main() -> None:
     for fraction in args.keep:
         count = max(1, round(fraction * len(full)))
         for method in METHODS:
-            torch.manual_seed(args.seed)
-            pruned = keep_top(full, scores[method], count)
-            finetune(pruned, train_views, args.finetune, args.seed)
+            pruned = prune(
+                full, method, fraction, train_views, steps, args.finetune, args.rounds, args.seed, scores[method]
+            )
             result = evaluate(pruned, views, steps, levels, args.starts, args.perturb_pixels, args.seed)
             rows.append({"method": method, "kept": fraction, "num_gaussians": len(pruned), **result})
             print(
                 f"{method:>8} {fraction:>5.0%} {len(pruned):>10,} | {result['test_psnr']:>9.2f} | {result['error_median']:>12.5f} {result['error_p75']:>8.5f} | {result['seconds_mean']:>7.3f}"
             )
 
-    output_file = args.run_folder / "compare_prune.json"
+    output_file = args.run_folder / f"compare_prune{'_' + args.tag if args.tag else ''}.json"
     output_file.write_text(json.dumps(rows, indent=2))
     print(f"Wrote {output_file}")
 
