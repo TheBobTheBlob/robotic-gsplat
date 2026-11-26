@@ -12,10 +12,10 @@ import sys
 import torch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # to import compare_prune
-import compare_prune as cp  # noqa: E402
+import compare_prune as cp
 
-import colmap  # noqa: E402
-from gaussian import dataset, gaussian, localization, renderer  # noqa: E402
+import colmap
+from gaussian import dataset, gaussian, localization, renderer
 
 parser = argparse.ArgumentParser()
 parser.add_argument("run_folder", type=pathlib.Path)
@@ -51,7 +51,7 @@ pose = cp.pose_scores(full, train_views, steps)
 scores = {"opacity": full.opacities.detach(), "visual": visual, "pose": pose, "both": cp.ranks(visual) + cp.ranks(pose)}
 
 rows = []
-result = cp.evaluate(full, test_views, steps, levels, args.starts, args.perturb_pixels, args.seed)
+result = cp.localize(full, test_views, steps, levels, args.starts, args.perturb_pixels, args.seed)
 rows.append({"method": "full", "kept": 1.0, "num_gaussians": len(full), **result})
 save_render(full, "full_100")
 print(f"{'full map':>8} {1:>5.0%} {len(full):>10,} | {result['test_psnr']:>9.2f} | {result['error_median']:>12.5f} {result['error_p75']:>8.5f} | {result['seconds_mean']:>7.3f}", flush=True)
@@ -62,7 +62,7 @@ for fraction in args.keep:
         torch.manual_seed(args.seed)
         pruned = cp.keep_top(full, scores[method], count)
         cp.finetune(pruned, train_views, args.finetune, args.seed)
-        result = cp.evaluate(pruned, test_views, steps, levels, args.starts, args.perturb_pixels, args.seed)
+        result = cp.localize(pruned, test_views, steps, levels, args.starts, args.perturb_pixels, args.seed)
         rows.append({"method": method, "kept": fraction, "num_gaussians": len(pruned), **result})
         save_render(pruned, f"{method}_{round(fraction * 100)}")
         print(f"{method:>8} {fraction:>5.0%} {len(pruned):>10,} | {result['test_psnr']:>9.2f} | {result['error_median']:>12.5f} {result['error_p75']:>8.5f} | {result['seconds_mean']:>7.3f}", flush=True)

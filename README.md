@@ -88,7 +88,7 @@ Estimates the camera pose for each photo in a trained run. It localizes the test
 uv run calibrate-kappa RUN_FOLDER
 ```
 
-Calibrates the covariance inflation factor for localization using perturbed training views. It writes the calibration report to `RUN_FOLDER/kappa.json` by default. Use `--trials`, `--max-views`, `--fd-step`, and `--perturbation` to control the calibration, or `--output` to choose a different results file.
+Calibrates the covariance inflation factor for localization using perturbed test views by default. Use `--split train` to calibrate on training views instead. It writes the calibration report to `RUN_FOLDER/kappa.json` by default. Use `--trials`, `--max-views`, and `--perturbation` to control the calibration, or `--output` to choose a different results file.
 
 ### `export-gaussians`
 

@@ -3,11 +3,12 @@
 #   uv run python scripts/run_study.py --losses photometric information step --seeds 42 43 44
 
 import argparse
-import json
 import os
 import pathlib
 import subprocess
 import sys
+
+from gaussian import evaluation
 
 # Must match DATASET in pipeline.py.
 DATASET = "playroom"
@@ -25,13 +26,6 @@ def run_pipeline(loss: str, seed: int, iterations: int | None, regenerate: bool)
     if iterations is not None:
         env["ITERATIONS"] = str(iterations)
     subprocess.run([sys.executable, "scripts/pipeline.py"], env=env, check=True)
-
-
-def load_run(folder: pathlib.Path) -> dict:
-    metrics = json.loads((folder / "metrics.json").read_text())
-    loc_file = folder / "localization_test_summary.json"
-    loc = json.loads(loc_file.read_text())["from_perturbed_pose"] if loc_file.exists() else {}
-    return {"metrics": metrics, "loc": loc}
 
 
 def main() -> None:
@@ -53,37 +47,22 @@ def main() -> None:
             run_pipeline(loss, seed, args.iterations, regenerate)
             regenerate = False
 
-    header = ["loss", "seed", "test PSNR", "Gaussians", "train s", "loc err rms", "loc sd med", "err/sd", "status"]
-    rows: list[str] = []
-    for loss in args.losses:
-        for seed in args.seeds:
-            folder = RUNS / f"{DATASET}_{loss}_seed{seed}"
-            if not (folder / "metrics.json").exists():
-                continue
-            run = load_run(folder)
-            metrics, loc = run["metrics"], run["loc"]
-            status = ", ".join(f"{k}:{v}" for k, v in sorted(loc.get("status", {}).items())) or "n/a"
-            rows.append(
-                "| "
-                + " | ".join(
-                    (
-                        loss,
-                        str(seed),
-                        f"{metrics['test_psnr']:.2f}" if metrics["test_psnr"] is not None else "n/a",
-                        str(metrics["num_gaussians"]),
-                        f"{metrics['training_seconds']:.0f}",
-                        f"{loc.get('error_rms', float('nan')):.5f}" if loc else "n/a",
-                        f"{loc.get('reported_sd_median', float('nan')):.5f}" if loc else "n/a",
-                        f"{loc.get('error_over_reported_median', float('nan')):.2f}" if loc else "n/a",
-                        status,
-                    )
-                )
-                + " |"
-            )
-    print("\n| " + " | ".join(header) + " |")
-    print("|" + "---|" * len(header))
-    for row in rows:
-        print(row)
+    folders = [RUNS / f"{DATASET}_{loss}_seed{seed}" for loss in args.losses for seed in args.seeds]
+    columns = {
+        "loss": "",
+        "seed": "",
+        "test_psnr": ".2f",
+        "num_gaussians": "",
+        "training_seconds": ".1f",
+        "error_median": ".5f",
+        "error_p75": ".5f",
+        "error_rms": ".5f",
+        "reported_sd_median": ".5f",
+        "error_over_reported_median": ".1f",
+        "seconds_mean": ".3f",
+        "status": "",
+    }
+    print(evaluation.format_table(evaluation.collect_runs(folders), columns))
 
 
 if __name__ == "__main__":

@@ -34,6 +34,7 @@ train-gaussians = "gaussian:train_gaussians"
 render-gaussians = "gaussian:render_gaussians"
 localize-gaussians = "gaussian:localize_gaussians"
 calibrate-kappa = "gaussian:calibrate_kappa"
+report = "gaussian:report"
 export-gaussians = "gaussian:export_gaussians"
 
 [build-system]

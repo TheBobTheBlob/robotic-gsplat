@@ -10,7 +10,7 @@ import random
 import torch
 
 import colmap
-from gaussian import dataset, gaussian, localization, renderer, trainer
+from gaussian import dataset, evaluation, gaussian, localization, renderer, trainer
 
 METHODS = ("opacity", "visual", "pose", "both")
 
@@ -69,7 +69,11 @@ def finetune(gaussians: gaussian.Gaussian, views: list[dataset.View], iterations
 
 
 @torch.no_grad()
-def evaluate(
+def test_psnr(gaussians: gaussian.Gaussian, views: list[dataset.View]) -> float:
+    return sum(trainer.psnr(renderer.render_view(gaussians, view)[0][0], view.target()) for view in views) / len(views)
+
+
+def localize(
     gaussians: gaussian.Gaussian,
     views: list[dataset.View],
     steps: torch.Tensor,
@@ -78,26 +82,21 @@ def evaluate(
     perturb_pixels: float,
     seed: int,
 ) -> dict[str, float]:
-    generator = torch.Generator().manual_seed(seed)
-    errors: list[float] = []
-    seconds: list[float] = []
     # untimed warm-up: one-time CUDA setup
     localization.estimate_pose(gaussians, views[0], torch.zeros_like(steps), steps, downscale_levels=levels)
-    for view in views:
-        for _ in range(starts):
-            start = perturb_pixels * steps * (2 * torch.rand(3, generator=generator) - 1).to(steps)
-            estimate = localization.estimate_pose(gaussians, view, start, steps, downscale_levels=levels)
-            errors.append(estimate.offset[:2].norm().item())
-            seconds.append(estimate.seconds)
-
-    error = torch.tensor(errors)
-    psnr = sum(trainer.psnr(renderer.render_view(gaussians, view)[0][0], view.target()) for view in views) / len(views)
-    return {
-        "test_psnr": psnr,
-        "error_median": error.median().item(),
-        "error_p75": error.quantile(0.75).item(),
-        "seconds_mean": torch.tensor(seconds).mean().item(),
-    }
+    trials = evaluation.run_trials(
+        gaussians,
+        views,
+        steps,
+        starts=starts,
+        perturbation=perturb_pixels,
+        distribution="uniform",
+        include_reference=False,
+        seed=seed,
+        downscale_levels=levels,
+    )
+    stats = evaluation.summarize(trials)["from_perturbed_pose"]
+    return {"test_psnr": test_psnr(gaussians, views), "error_median": stats["error_median"], "error_p75": stats["error_p75"], "seconds_mean": stats["seconds_mean"]}
 
 
 def main() -> None:
@@ -134,12 +133,7 @@ def main() -> None:
     }
 
     rows: list[dict[str, float | str]] = []
-    header = f"{'method':>8} {'kept':>5} {'Gaussians':>10} | {'test PSNR':>9} | {'error median':>12} {'p75':>8} | {'seconds':>7}"
-    print(header)
-    result = evaluate(full, views, steps, levels, args.starts, args.perturb_pixels, args.seed)
-    print(
-        f"{'full map':>8} {1:>5.0%} {len(full):>10,} | {result['test_psnr']:>9.2f} | {result['error_median']:>12.5f} {result['error_p75']:>8.5f} | {result['seconds_mean']:>7.3f}"
-    )
+    result = localize(full, views, steps, levels, args.starts, args.perturb_pixels, args.seed)
     rows.append({"method": "full", "kept": 1.0, "num_gaussians": len(full), **result})
 
     for fraction in args.keep:
@@ -148,15 +142,12 @@ def main() -> None:
             torch.manual_seed(args.seed)
             pruned = keep_top(full, scores[method], count)
             finetune(pruned, train_views, args.finetune, args.seed)
-            result = evaluate(pruned, views, steps, levels, args.starts, args.perturb_pixels, args.seed)
+            result = localize(pruned, views, steps, levels, args.starts, args.perturb_pixels, args.seed)
             rows.append({"method": method, "kept": fraction, "num_gaussians": len(pruned), **result})
-            print(
-                f"{method:>8} {fraction:>5.0%} {len(pruned):>10,} | {result['test_psnr']:>9.2f} | {result['error_median']:>12.5f} {result['error_p75']:>8.5f} | {result['seconds_mean']:>7.3f}"
-            )
 
-    output_file = args.run_folder / "compare_prune.json"
-    output_file.write_text(json.dumps(rows, indent=2))
-    print(f"Wrote {output_file}")
+    columns = {"method": "", "kept": "", "num_gaussians": "", "test_psnr": ".2f", "error_median": ".5f", "error_p75": ".5f", "seconds_mean": ".3f"}
+    print(evaluation.format_table(rows, columns))
+    evaluation.save_rows(args.run_folder / "compare_prune.json", rows)
 
 
 if __name__ == "__main__":

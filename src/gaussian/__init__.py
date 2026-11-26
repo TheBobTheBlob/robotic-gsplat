@@ -134,23 +134,32 @@ def localize_gaussians() -> None:
     # untimed warm-up: one-time CUDA setup
     localization.estimate_pose(gaussians, views[0], torch.zeros(3, device=gaussian.DEVICE), steps)
 
-    results = localization.localize_views(
-        gaussians, views, steps, args.starts, args.perturb_pixels, args.seed, variance_inflation=args.kappa
+    trials = evaluation.run_trials(
+        gaussians, views, steps,
+        starts=args.starts,
+        perturbation=args.perturb_pixels,
+        distribution="uniform",
+        seed=args.seed,
+        variance_inflation=args.kappa,
     )
-    summary = localization.summarize(results)
-    summary_dict = {name: stats for name, stats in dataclasses.asdict(summary).items() if stats is not None}
+    summary = evaluation.summarize(trials)
 
-    output_file.write_text(json.dumps([dataclasses.asdict(row) for row in results]))
-    output_file.with_name(f"{output_file.stem}_summary.json").write_text(json.dumps(summary_dict))
-    print(localization.format_summary(summary))
+    output_file.write_text(json.dumps([dataclasses.asdict(trial) for trial in trials]))
+    output_file.with_name(f"{output_file.stem}_summary.json").write_text(json.dumps(summary))
+    print(evaluation.format_summary(summary))
 
 
 def calibrate_kappa() -> None:
     parser = argparse.ArgumentParser(description="Calibrate the variance inflation factor kappa of a trained run.")
     parser.add_argument("run_folder", type=pathlib.Path, help="run folder written by train-gaussians")
     parser.add_argument("--trials", type=int, default=10, help="perturbed starts per view (default: 10)")
-    parser.add_argument("--max-views", type=int, default=20, help="use at most this many training views (default: 20)")
-    parser.add_argument("--fd-step", type=float, default=1e-3, help="finite difference step (default: 1e-3)")
+    parser.add_argument(
+        "--split",
+        choices=["train", "test"],
+        default="test",
+        help="views to calibrate on (default: test, which the map has not seen)",
+    )
+    parser.add_argument("--max-views", type=int, default=20, help="use at most this many views (default: 20)")
     parser.add_argument(
         "--perturbation", type=float, default=5.0, help="initial error std in finite difference step units (default: 5)"
     )
@@ -164,30 +173,65 @@ def calibrate_kappa() -> None:
     output_file = args.output or args.run_folder / "kappa.json"
 
     reconstruction = colmap.load(colmap.find(data_folder))
-    train_views, _ = dataset.load_split(reconstruction, data_folder, config["test_every"], gaussian.DEVICE)
+    train_views, test_views = dataset.load_split(reconstruction, data_folder, config["test_every"], gaussian.DEVICE)
     gaussians = gaussian.Gaussian.load(args.run_folder / "gaussians.pt").to(gaussian.DEVICE)
 
-    scale = trainer.compute_scene_scale(train_views)
-    steps = torch.tensor([args.fd_step * scale, args.fd_step * scale, args.fd_step], device=gaussian.DEVICE)
-    views = train_views[:: max(1, len(train_views) // args.max_views)]
-    trials = evaluation.monte_carlo_localization(
+    # the same finite-difference steps pipeline.py and localize-gaussians use
+    steps = localization.pixel_steps(gaussians, train_views)
+    split_views = {"train": train_views, "test": test_views}[args.split]
+    if not split_views:
+        raise ValueError(f"No {args.split} views to calibrate on")
+    views = split_views[:: max(1, len(split_views) // args.max_views)]
+    trials = evaluation.run_trials(
         gaussians,
         views,
         steps,
-        tuple(args.perturbation * float(s) for s in steps.cpu()),
-        args.trials,
-        0,
-        3 * float(steps[0]),
-        math.degrees(3 * float(steps[2])),
+        starts=args.trials,
+        perturbation=args.perturbation,
+        distribution="gaussian",
+        include_reference=False,
+        seed=0,
     )
     kappa = evaluation.calibrate_variance_inflation(trials)
+    if not math.isfinite(kappa):
+        raise SystemExit("No trial produced a finite covariance, so kappa cannot be calibrated for this run")
+    summary = evaluation.summarize(trials)
     report = {
         "kappa": kappa,
-        **evaluation.summarize_trials(trials),
-        "note": "chi-square(3): mean 3, median 2.37; kappa rescales the covariance so that mean NEES = 3",
+        "split": args.split,
+        **summary.get("from_perturbed_pose", {}),
+        "note": "kappa rescales the covariance so that the median NEES equals chi-square(3)'s median, 2.37",
     }
     output_file.write_text(json.dumps(report, indent=2))
     print(json.dumps(report, indent=2))
+
+
+def report() -> None:
+    parser = argparse.ArgumentParser(description="Summarise one or more run folders as a table.")
+    parser.add_argument("run_folders", nargs="+", type=pathlib.Path, help="run folders written by train-gaussians")
+    parser.add_argument(
+        "--csv", type=pathlib.Path, default=None, help="CSV output path; a sibling JSON file is also saved"
+    )
+    args = parser.parse_args()
+
+    columns = {
+        "loss": "",
+        "seed": "",
+        "test_psnr": ".2f",
+        "num_gaussians": "",
+        "training_seconds": ".1f",
+        "error_median": ".5f",
+        "error_p75": ".5f",
+        "error_rms": ".5f",
+        "reported_sd_median": ".5f",
+        "error_over_reported_median": ".1f",
+        "seconds_mean": ".3f",
+        "status": "",
+    }
+    rows = evaluation.collect_runs(list(args.run_folders))
+    print(evaluation.format_table(rows, columns))
+    if args.csv:
+        evaluation.save_rows(args.csv.with_suffix(".json"), rows)
 
 
 def export_gaussians() -> None:

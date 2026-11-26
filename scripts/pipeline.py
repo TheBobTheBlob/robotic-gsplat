@@ -9,7 +9,7 @@ from typing import Literal
 import torch
 
 import colmap
-from gaussian import dataset, gaussian, localization, losses, renderer, trainer
+from gaussian import dataset, evaluation, gaussian, localization, losses, renderer, trainer
 
 # Configuration
 DATASET_FOLDER = pathlib.Path("datasets")
@@ -188,14 +188,20 @@ views = {"train": train_views, "test": test_views, "all": train_views + test_vie
 
 localization.estimate_pose(gaussians, views[0], torch.zeros(3, device=gaussian.DEVICE), steps)
 
-results = localization.localize_views(
-    gaussians, views, steps, LOCALIZE_STARTS, PERTURB_PIXELS, SEED, variance_inflation=VARIANCE_INFLATION
+trials = evaluation.run_trials(
+    gaussians,
+    views,
+    steps,
+    starts=LOCALIZE_STARTS,
+    perturbation=PERTURB_PIXELS,
+    distribution="uniform",
+    seed=SEED,
+    variance_inflation=VARIANCE_INFLATION,
 )
-summary = localization.summarize(results)
+summary = evaluation.summarize(trials)
 
-summary_dict = {name: stats for name, stats in dataclasses.asdict(summary).items() if stats is not None}
-(RUN_FOLDER / f"localization_{LOCALIZE_SPLIT}.json").write_text(json.dumps([dataclasses.asdict(row) for row in results]))
-(RUN_FOLDER / f"localization_{LOCALIZE_SPLIT}_summary.json").write_text(json.dumps(summary_dict, indent=2))
+(RUN_FOLDER / f"localization_{LOCALIZE_SPLIT}.json").write_text(json.dumps([dataclasses.asdict(trial) for trial in trials]))
+(RUN_FOLDER / f"localization_{LOCALIZE_SPLIT}_summary.json").write_text(json.dumps(summary, indent=2))
 
-print(f"Localized {len(views)} views, {len(results)} runs")
-print(localization.format_summary(summary))
+print(f"Localized {len(views)} views, {len(trials)} runs")
+print(evaluation.format_summary(summary))
