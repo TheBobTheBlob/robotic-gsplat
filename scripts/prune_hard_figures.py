@@ -1,8 +1,9 @@
 # Shareable table and chart for the hard pruning test (scripts/prune_hard.py) over several seeds and repeats.
 #   uv run --with matplotlib python scripts/prune_hard_figures.py runs/playroom_photometric_seed{42,43,44} \
 #       --tag hard hard_r2
-# Reads RUN/prune_hard_TAG.json and, when present, the MCMC baseline RUN/prune_hard_TAG'.json where TAG' replaces the
-# first "hard" in TAG by "hard_mcmc". Success = translation and heading error both under the threshold, in pixel steps.
+# Reads RUN/prune_hard_TAG.json and, when present, the extra runs RUN/prune_hard_TAG'.json where TAG' replaces the
+# first "hard" in TAG by "hard_VARIANT" for each --variants entry (default: mcmc, puppose, synth), e.g. hard_mcmc_r2.
+# Success = translation and heading error both under the threshold, in pixel steps.
 # Numbers are means ± standard errors over run folders x tags. Writes OUTPUT/table_prune_TAG.png and
 # OUTPUT/chart_prune_TAG.png, named after the first tag.
 
@@ -19,13 +20,26 @@ matplotlib.use("Agg")
 from matplotlib import pyplot  # noqa: E402
 
 # fixed order and colors (validated categorical palette, adjacent pairs); the control is a gray reference line
-LABELS = {"both": "Visual + pose (ours)", "pup": "PUP 3D-GS", "mcmc": "MCMC trained small", "visual": "Visual", "pose": "Pose (JᵀJ)"}
-COLORS = {"both": "#2a78d6", "pup": "#eb6834", "mcmc": "#1baf7a", "visual": "#eda100", "pose": "#e87ba4"}
+LABELS = {
+    "both": "Visual + pose (ours)",
+    "pup": "PUP 3D-GS",
+    "pup_pose": "PUP + pose (ours)",
+    "mcmc": "MCMC trained small",
+    "visual": "Visual",
+    "pose": "Pose (JᵀJ)",
+}
+COLORS = dict(zip(LABELS, ("#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300")))
+# maps scored on extra synthetic viewpoints (prune_hard.py --synthetic) share their method's color, drawn dotted
+for _m in ("both", "pup", "pup_pose"):
+    LABELS[f"{_m}_synth"], COLORS[f"{_m}_synth"] = f"{LABELS[_m]}, synthetic views", COLORS[_m]
 GREEN, TEXT, GREY = (0, 110, 0), (20, 20, 20), (80, 80, 80)
 
 parser = argparse.ArgumentParser(description="Table and chart of the hard pruning test.")
 parser.add_argument("runs", type=pathlib.Path, nargs="+", help="run folders, one per seed")
 parser.add_argument("--tag", nargs="+", default=["hard"], help="prune_hard.py --tag; several pool repeats")
+parser.add_argument("--variants", nargs="+", default=["mcmc", "puppose", "synth"], help="extra prune_hard.py runs to merge")
+parser.add_argument("--methods", nargs="+", default=None, help="maps to show (default: all found in every run)")
+parser.add_argument("--name", default=None, help="output name suffix (default: the first tag)")
 parser.add_argument("--title", default="Pruning to tight budgets, localization from far starts (playroom)")
 parser.add_argument("--output", type=pathlib.Path, default=pathlib.Path("runs"))
 args = parser.parse_args()
@@ -34,13 +48,13 @@ results = []
 for run in args.runs:
     for tag in args.tag:
         rows = {}
-        for name in (f"prune_hard_{tag}.json", f"prune_hard_{tag.replace('hard', 'hard_mcmc', 1)}.json"):
+        for name in [f"prune_hard_{tag}.json"] + [f"prune_hard_{tag.replace('hard', f'hard_{v}', 1)}.json" for v in args.variants]:
             if (run / name).exists():
                 rows |= {(r["method"], r["kept"]): r for r in json.loads((run / name).read_text())}
         if ("control", 1.0) in rows:
             results.append(rows)
-methods = [m for m in LABELS if all(any(k[0] == m for k in r) for r in results)]
-budgets = sorted({k[1] for r in results for k in r if k[0] != "control"}, reverse=True)
+methods = [m for m in LABELS if all(any(k[0] == m for k in r) for r in results) and m in (args.methods or LABELS)]
+budgets = sorted({k[1] for r in results for k in r if k[0] in methods}, reverse=True)
 perturbs = sorted({p for r in results for v in r.values() for p in v if p.isdigit()}, key=int)
 
 
@@ -73,13 +87,13 @@ psnr = lambda r: r["test_psnr"]  # noqa: E731
 head = ["Map", "Kept", "PSNR (dB)"] + [f"Within 5 px, {p} px starts" for p in perturbs]
 head += [f"Within 2 px, {mid} px", f"Median error, {mid} px", f"vs PUP, {mid} px (p)"]
 cells, best = [], set()
-entries = [("control", 1.0)] + [(m, k) for k in budgets for m in methods]
+entries = [("control", 1.0)] + [(m, k) for k in budgets for m in methods if all((m, k) in r for r in results)]
 for key in entries:
     label = "Full map + same fine-tune (control)" if key[0] == "control" else LABELS[key[0]]
     row = [label, f"{key[1]:.0%}", "{:.2f}".format(mean_se(values(key, psnr))[0])]
     row += ["{:.1%} ± {:.1%}".format(*mean_se(values(key, ok5(p)))) for p in perturbs]
     row += ["{:.1%}".format(mean_se(values(key, ok2(mid)))[0]), "{:.2f} px".format(mean_se(values(key, med(mid)))[0])]
-    if key[0] in ("control", "pup"):
+    if key[0] in ("control", "pup") or not values(("pup", key[1]), psnr):
         row.append("")
     else:
         a, b = mean_se(values(key, ok5(mid)))[0], mean_se(values(("pup", key[1]), ok5(mid)))[0]
@@ -120,13 +134,14 @@ for i, row in enumerate([head] + cells):
 for j, note in enumerate(notes):
     draw.text((pad, top + (len(cells) + 1) * row_h + 12 + 24 * j), note, font=font(16), fill=GREY)
 args.output.mkdir(parents=True, exist_ok=True)
-table_path = args.output / f"table_prune_{args.tag[0]}.png"
+stem = args.name or args.tag[0]
+table_path = args.output / f"table_prune_{stem}.png"
 table.save(table_path)
 
 # ---- chart: one panel per start perturbation (within-5-px success) and one for PSNR, budget on a shared x axis ----
 pyplot.rcParams.update({"font.size": 11, "axes.spines.top": False, "axes.spines.right": False})
 panels = [(f"Within 5 px, starts up to {p} px", ok5(p), True) for p in perturbs] + [("Test PSNR (dB)", psnr, False)]
-figure, axes = pyplot.subplots(1, len(panels), figsize=(4.2 * len(panels), 4.4), constrained_layout=True)
+figure, axes = pyplot.subplots(1, len(panels), figsize=(4.2 * len(panels), 5.0), constrained_layout=True)
 x = list(range(len(budgets)))
 for ax, (name, fn, percent) in zip(axes, panels):
     scale = 100 if percent else 1
@@ -134,11 +149,13 @@ for ax, (name, fn, percent) in zip(axes, panels):
     ax.axhline(control, color="#8a8984", linestyle="--", linewidth=1.5)
     ax.text(x[-1] + 0.55, control, "control (full map)", color="#52514e", va="bottom", ha="right", fontsize=10)
     for m in methods:
-        stats_ = [mean_se(values((m, k), fn)) for k in budgets]
+        shown = [i for i, k in enumerate(budgets) if values((m, k), fn)]
+        stats_ = [mean_se(values((m, budgets[i]), fn)) for i in shown]
         ys, es = [s[0] * scale for s in stats_], [s[1] * scale for s in stats_]
-        width_ = 2.5 if m == "both" else 2
-        ax.errorbar(x, ys, yerr=es, color=COLORS[m], linewidth=width_, marker="o", markersize=7, capsize=3,
-                    markeredgecolor="white", markeredgewidth=1.5, label=LABELS[m], zorder=3 if m == "both" else 2)
+        width_ = 2.5 if "ours" in LABELS[m] else 2
+        ax.errorbar([x[i] for i in shown], ys, yerr=es, color=COLORS[m], linewidth=width_,
+                    linestyle=":" if m.endswith("_synth") else "-", marker="o", markersize=7, capsize=3,
+                    markeredgecolor="white", markeredgewidth=1.5, label=LABELS[m], zorder=3 if "ours" in LABELS[m] else 2)
     ax.set_xticks(x, [f"{k:.0%}" for k in budgets])
     ax.set_xlim(-0.3, len(budgets) - 0.4)
     ax.set_xlabel("Gaussians kept")
@@ -147,8 +164,8 @@ for ax, (name, fn, percent) in zip(axes, panels):
     ax.tick_params(colors="#52514e")
     if percent:
         ax.yaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(decimals=0))
-axes[0].legend(frameon=False, loc="lower left", fontsize=10)
+figure.legend(*axes[0].get_legend_handles_labels(), frameon=False, loc="outside lower center", ncol=3, fontsize=10)
 figure.suptitle(f"{args.title}\n{subtitle}; error bars = standard error", fontsize=13, x=0.01, ha="left")
-chart_path = args.output / f"chart_prune_{args.tag[0]}.png"
+chart_path = args.output / f"chart_prune_{stem}.png"
 figure.savefig(chart_path, dpi=150, facecolor="white")
 print(f"Wrote {table_path} and {chart_path}")
