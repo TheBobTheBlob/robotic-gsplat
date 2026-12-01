@@ -137,3 +137,16 @@ It needs the playroom photos in `datasets/db/playroom`, and skips steps whose re
 The default settings (`--rounds 2 --finetune 5000`) follow PUP 3D-GS's protocol: for a 10% budget, prune 80%, fine-tune, rescore, prune 50%, fine-tune. Compare pruned maps with the control rather than with the original full map, since they receive the same extra training.
 
 Fine-tuning on the GPU is not deterministic, so rerunning the same command gives slightly different maps. On playroom, repeated control runs on one seed varied by about ±0.0008 in median localization error, which is as large as most differences between pruning methods. That is why each seed is pruned several times (`REPEATS`, default 3; repeats are tagged `TAG_r2`, `TAG_r3`, ...) and the figures report the mean ± standard error over all seeds and repeats.
+
+### Tight budgets and the report's numbers
+
+`scripts/prune_hard.py` pushes the budget to 5%, 2% and 1% and starts the localizer up to 50 pixels away, recording every estimate; `--methods mcmc` adds a map trained from scratch with gsplat's MCMC strategy capped at the same count. The report's tables were made with tags `hard`, `hard_r2`, `hard_puppose`, `hard_puppose_r2`, `hard_mcmc` and `hard_mcmc_r2` on seeds 42–44; `scripts/prune_hard_figures.py` draws them.
+
+Two scripts regenerate what the final report shows:
+
+```console
+uv run python scripts/report_tables.py runs
+uv run python scripts/report_renders.py runs/playroom_photometric_seed42 DSC05763 --output renders_1pct.jpg
+```
+
+`report_tables.py` pools the training-loss runs (`playroom_{photometric,information,step}_seed{42,43,44}`, `playroom_uncertainty`), the PUP-protocol pruning runs and the tight-budget runs into the report's Tables 2–4 and charts, with means, standard errors and paired t-tests, and writes them to `runs/report_tables.json`. `report_renders.py` prunes one map to 1% with the visual, PUP and visual + pose scores and renders one test view next to the photo and the control (the report's render figure).
