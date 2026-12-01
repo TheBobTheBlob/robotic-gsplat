@@ -115,3 +115,25 @@ For your own photos, reconstruct them first and train on the output folder:
 uv run extract-colmaps path/to/photos datasets/local/myroom
 uv run train-gaussians datasets/local/myroom runs/myroom
 ```
+
+## Pruning study
+
+Compares six ways of choosing which Gaussians to keep when a trained map is pruned to a fixed budget (opacity, visual contribution, pose information `JᵀJ`, visual + pose, [PUP 3D-GS](https://pup3dgs.github.io/) sensitivity, and PUP + pose), by localization accuracy from perturbed starts, test PSNR and render speed. Everything can be rerun with one command from the repository root:
+
+```console
+bash scripts/reproduce_pruning.sh
+```
+
+It needs the playroom photos in `datasets/db/playroom`, and skips steps whose results already exist. Settings are environment variables, for example `SEEDS="42" REPEATS=1 ROUNDS=1 FINETUNE=300 TAG=one_shot bash scripts/reproduce_pruning.sh` for one-shot pruning on one seed. The script runs, in order:
+
+| Step | Script | Writes |
+| --- | --- | --- |
+| Train one 10k-iteration photometric map per seed | `scripts/run_study.py` | `runs/playroom_photometric_seedN/` |
+| Prune six ways at 25% and 10%, with fine-tuning, `REPEATS` times per seed | `scripts/prune_with_renders.py` | `compare_prune_TAG.json`, `prune_renders_TAG/`, `pruned_TAG/*.pt` |
+| Control: fine-tune the full map the same way, without pruning, once per repeat | `scripts/prune_control.py` | `control_TAG.json` |
+| Render speed and `.ply` export of every map | `scripts/prune_fps.py --ply` | `prune_fps_TAG.json`, `pruned_TAG/*.ply` |
+| Shareable table and collage, pooling seeds and repeats | `scripts/prune_figures.py` | `runs/table_prune_TAG.png`, `runs/collage_prune_TAG_VIEW.png` |
+
+The default settings (`--rounds 2 --finetune 5000`) follow PUP 3D-GS's protocol: for a 10% budget, prune 80%, fine-tune, rescore, prune 50%, fine-tune. Compare pruned maps with the control rather than with the original full map, since they receive the same extra training.
+
+Fine-tuning on the GPU is not deterministic, so rerunning the same command gives slightly different maps. On playroom, repeated control runs on one seed varied by about ±0.0008 in median localization error, which is as large as most differences between pruning methods. That is why each seed is pruned several times (`REPEATS`, default 3; repeats are tagged `TAG_r2`, `TAG_r3`, ...) and the figures report the mean ± standard error over all seeds and repeats.
